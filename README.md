@@ -22,9 +22,11 @@ The native Gleap iOS SDK is installed with Swift Package Manager: `pod install` 
 
 `pod install` logs a warning that a Swift package with static linking "might cause linker errors". You can ignore it: the SDK builds with the default static linkage as well as with `USE_FRAMEWORKS=dynamic`.
 
-On React Native older than 0.75, `pod install` falls back to the `Gleap` pod and prints a warning. CocoaPods trunk is read-only since December 2, 2026 and has no Gleap iOS SDK after 19.5.1, so `pod install` then fails with `None of your spec sources contain Gleap`. Upgrade to React Native 0.75 or later, or add the SDK from GitHub to your app target in the Podfile, with the version this package requires (`gleap_ios_sdk_version` in `react-native-gleapsdk.podspec`):
+On React Native older than 0.75, `pod install` falls back to the `Gleap` pod and prints a warning. CocoaPods trunk is read-only since December 2, 2026 and has no Gleap iOS SDK after 19.5.1, so `pod install` then fails with `None of your spec sources contain Gleap`. Upgrade to React Native 0.75 or later, or add the SDK from GitHub to your app target in the Podfile, with the version this package requires (`gleap_ios_sdk_version` in `react-native-gleapsdk.podspec`), and raise the Podfile's platform to iOS 15 (the React Native 0.74 template's `min_ios_version_supported` is 13.4, and `pod install` then fails with "required a higher minimum deployment target"):
 
 ```ruby
+platform :ios, '15.0'
+
 pod 'Gleap', :git => 'https://github.com/GleapSDK/Gleap-iOS-SDK.git', :tag => '19.12.0'
 ```
 
