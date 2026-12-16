@@ -3,7 +3,7 @@ require "json"
 package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 
 # Native Gleap iOS SDK, released together with this package.
-gleap_ios_sdk_version = "19.5.0"
+gleap_ios_sdk_version = "19.12.0"
 
 Pod::Spec.new do |s|
   s.name         = "react-native-gleapsdk"
@@ -33,10 +33,12 @@ Pod::Spec.new do |s|
     )
   else
     # React Native < 0.75 (or a Podfile without React Native's scripts, e.g. pod lib lint):
-    # the Gleap pod from CocoaPods trunk. It only has versions released before 2026-12-02.
+    # the Gleap pod. CocoaPods trunk only has versions released before 2026-12-02, so the app's
+    # Podfile has to name the SDK's repository for this one.
     Pod::UI.warn "react-native-gleapsdk: spm_dependency is not available (React Native < 0.75), " \
-      "falling back to the Gleap #{gleap_ios_sdk_version} pod from CocoaPods trunk. " \
-      "CocoaPods trunk gets no new Gleap versions after 2026-12-02; upgrade to React Native 0.75 or later."
+      "falling back to the Gleap #{gleap_ios_sdk_version} pod. CocoaPods trunk has no Gleap version after 19.5.1: " \
+      "upgrade to React Native 0.75 or later, or add pod 'Gleap', :git => 'https://github.com/GleapSDK/Gleap-iOS-SDK.git', " \
+      ":tag => '#{gleap_ios_sdk_version}' to your app's Podfile."
     s.dependency "Gleap", gleap_ios_sdk_version
   end
 end
