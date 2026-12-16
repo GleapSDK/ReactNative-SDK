@@ -750,7 +750,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
             if (Gleap.getInstance() == null) {
               return;
             }
-            Gleap.getInstance().identifyUser(userid, gleapUserSession);
+            Gleap.getInstance().identifyContact(userid, gleapUserSession);
           }
         });
     } catch (NoUiThreadException e) {
@@ -828,7 +828,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
               return;
             }
 
-            Gleap.getInstance().identifyUser(userid, gleapUserSession);
+            Gleap.getInstance().identifyContact(userid, gleapUserSession);
           }
         });
     } catch (NoUiThreadException e) {
