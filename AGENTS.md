@@ -24,7 +24,7 @@ node --test "tools/quality/*.test.mjs"            # the quality check's own test
 npm pack --dry-run                                # what would be published, and its shasum
 ```
 
-Not `yarn`: there is no `yarn.lock`, and CI and the release use `npm ci` with `package-lock.json` (`CONTRIBUTING.md` and `.yarnrc` are older than that). Not `npm run typescript` or `npm run lint` either: they also reach `example/`, which has old failures and is not published. Several sessions share this machine, so locally run only what you touched.
+Not `yarn`: there is no `yarn.lock`, and CI and the release use `npm ci` with `package-lock.json` (the `example`, `pods` and `bootstrap` scripts in `package.json` still call yarn). Not `npm run typescript` or `npm run lint` either: they also reach `example/`, which has old failures and is not published. Several sessions share this machine, so locally run only what you touched.
 
 New worktree: run `./scripts/setup-worktree.sh` first (installs the push hook, runs `npm ci` and `npm ci --prefix tools/quality`). The SDK reads no `.env`; never copy one from another checkout.
 
@@ -42,7 +42,7 @@ Done means the typecheck, ESLint on your files, the tests that reach your change
 - **A version lives in four places:** `package.json` (and `package-lock.json`), `gleap_ios_sdk_version` in the podspec, `gleap-android-sdk` in `android/build.gradle`, and a `## X.Y.Z` section in `CHANGELOG.md`. The native SDK tags must exist before the tag here is pushed (`CONTRIBUTING.md` → Releasing).
 - **iOS installs the native SDK as a Swift package** through React Native's `spm_dependency` (0.75+); older apps fall back to the CocoaPods pod, which gets no new versions from 2026-12-02.
 - **`release.yml` runs whatever the root `devDependencies` and the `jest` and `eslintConfig` keys say** at tag time. Changing them changes the release, and the published `package.json`.
-- `.husky/` is not installed (no `husky install`), `.circleci/` (Node 10, yarn) reports no check on this repo's commits, and `example/` (React Native 0.71) is not built in CI. Do not rely on any of them.
+- `example/` (React Native 0.71) is not built in CI. Do not rely on it.
 
 ## Code
 
