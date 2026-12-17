@@ -4,56 +4,42 @@ We want this community to be friendly and respectful to each other. Please follo
 
 ## Development workflow
 
-To get started with the project, run `yarn` in the root directory to install the required dependencies for each package:
+The project uses npm with the committed `package-lock.json`, like CI and the release. Run this once in a fresh clone or worktree:
 
 ```sh
-yarn
+./scripts/setup-worktree.sh
 ```
 
-> While it's possible to use [`npm`](https://github.com/npm/cli), the tooling is built around [`yarn`](https://classic.yarnpkg.com/), so you'll have an easier time if you use `yarn` for development.
+It installs the git pre-push hook, runs `npm ci` (which also builds `lib/` with react-native-builder-bob) and installs the quality check's own dependencies (`npm ci --prefix tools/quality`).
 
-While developing, you can run the [example app](/example/) to test your changes. Any changes you make in your library's JavaScript code will be reflected in the example app without a rebuild. If you change any native code, then you'll need to rebuild the example app.
-
-To start the packager:
+Before you push, run the checks CI runs on every pull request ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 ```sh
-yarn example start
+npx tsc --noEmit -p tsconfig.build.json           # typecheck
+npx eslint "src/**/*.{js,ts,tsx}"                 # ESLint and Prettier (--fix fixes formatting)
+npx jest src                                      # unit tests
+node tools/quality/check.mjs --base origin/main   # the quality check on what your branch adds
+npm pack --dry-run                                # what would be published
 ```
 
-To run the example app on Android:
+`git push` runs the quality check through the pre-push hook (`.githooks/pre-push`) and stops the push when it reports problems. Fix them and push again.
+
+`npm run typescript`, `npm run lint` and `npm test` also reach `example/`, which has old failures and is not published, so use the commands above instead.
+
+### Example app
+
+The [example app](/example/) (React Native 0.71) uses the library from the parent folder. It is not built in CI. Changes to the library's JavaScript show up without a rebuild; changes to native code need one.
 
 ```sh
-yarn example android
+cd example && npm install
+npm start           # Metro
+npm run android     # Android
+cd ios && pod install && cd .. && npm run ios   # iOS
 ```
 
-To run the example app on iOS:
+To edit the Objective-C files, open `example/ios/GleapExample.xcworkspace` in Xcode and find the source files at `Pods > Development Pods > react-native-gleapsdk`.
 
-```sh
-yarn example ios
-```
-
-Make sure your code passes TypeScript and ESLint. Run the following to verify:
-
-```sh
-yarn typescript
-yarn lint
-```
-
-To fix formatting errors, run the following:
-
-```sh
-yarn lint --fix
-```
-
-Remember to add tests for your change if possible. Run the unit tests by:
-
-```sh
-yarn test
-```
-
-To edit the Objective-C files, open `example/ios/GleapsdkExample.xcworkspace` in XCode and find the source files at `Pods > Development Pods > react-native-gleapsdk`.
-
-To edit the Kotlin files, open `example/android` in Android studio and find the source files at `reactnativegleapsdk` under `Android`.
+To edit the Java files, open `example/android` in Android Studio and find the source files at `reactnativegleapsdk` under `Android`.
 
 ### Commit message convention
 
@@ -62,23 +48,19 @@ We follow the [conventional commits specification](https://www.conventionalcommi
 - `fix`: bug fixes, e.g. fix crash due to deprecated method.
 - `feat`: new features, e.g. add new method to the module.
 - `refactor`: code refactor, e.g. migrate from class components to hooks.
-- `docs`: changes into documentation, e.g. add usage example for the module..
+- `docs`: changes into documentation, e.g. add usage example for the module.
 - `test`: adding or updating tests, e.g. add integration tests using detox.
 - `chore`: tooling changes, e.g. change CI config.
 
-Our pre-commit hooks verify that your commit message matches this format when committing.
+No hook checks the commit message; reviewers do.
 
 ### Linting and tests
 
-[ESLint](https://eslint.org/), [Prettier](https://prettier.io/), [TypeScript](https://www.typescriptlang.org/)
-
-We use [TypeScript](https://www.typescriptlang.org/) for type checking, [ESLint](https://eslint.org/) with [Prettier](https://prettier.io/) for linting and formatting the code, and [Jest](https://jestjs.io/) for testing.
-
-Our pre-commit hooks verify that the linter and tests pass when committing.
+We use [TypeScript](https://www.typescriptlang.org/) for type checking, [ESLint](https://eslint.org/) with [Prettier](https://prettier.io/) for linting and formatting the code, and [Jest](https://jestjs.io/) for testing. CI runs all of them on every pull request and push to `main`.
 
 ### Releasing
 
-Releases are published by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a version tag is pushed. The tag is the plain version (`18.2.0`, no `v`), the same across all Gleap SDKs. Nobody runs `npm publish` (or `yarn release`) by hand.
+Releases are published by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a version tag is pushed. The tag is the plain version (`18.2.0`, no `v`), the same across all Gleap SDKs. Nobody runs `npm publish` by hand.
 
 1. In a PR, bump the version:
    - `version` in `package.json` (and `package-lock.json`: `npm install --package-lock-only`)
@@ -108,18 +90,6 @@ The podspec adds the iOS SDK with React Native's `spm_dependency` (React Native 
 | Environment name | _(leave empty)_ |
 
 Optional, once the first automated release succeeded: set Publishing access to "Require two-factor authentication and disallow tokens" (npm's recommendation for trusted publishing).
-
-### Scripts
-
-The `package.json` file contains various scripts for common tasks:
-
-- `yarn bootstrap`: setup project by installing all dependencies and pods.
-- `yarn typescript`: type-check files with TypeScript.
-- `yarn lint`: lint files with ESLint.
-- `yarn test`: run unit tests with Jest.
-- `yarn example start`: start the Metro server for the example app.
-- `yarn example android`: run the example app on Android.
-- `yarn example ios`: run the example app on iOS.
 
 ### Sending a pull request
 
