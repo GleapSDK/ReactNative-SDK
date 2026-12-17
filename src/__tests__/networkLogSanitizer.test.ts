@@ -60,6 +60,22 @@ describe('blacklist', () => {
     const result = redactNetworkLogs([entry()], { blacklist: ['', '   '] });
     expect(result).toHaveLength(1);
   });
+
+  it('matches default and configured blacklist entries case-insensitively', () => {
+    const result = redactNetworkLogs(
+      [
+        entry({ url: 'https://API.GLEAP.IO/v3/session' }),
+        entry({ url: 'https://WS.GLEAP.AI/socket' }),
+        entry({ url: 'https://Analytics.Example.com/track' }),
+        entry({ url: 'https://billing.example.com/pay' }),
+        entry({ url: 'https://api.example.com/items' }),
+      ],
+      { blacklist: ['analytics.example', 'BILLING.EXAMPLE'] }
+    );
+    expect(result.map((item) => item.url)).toEqual([
+      'https://api.example.com/items',
+    ]);
+  });
 });
 
 describe('headers', () => {
@@ -118,6 +134,58 @@ describe('headers', () => {
       ['authorization']
     );
     expect(result.request?.headers).toEqual({});
+  });
+
+  it('always masks expanded default sensitive headers case-insensitively', () => {
+    const result = redactOne(
+      entry({
+        request: {
+          headers: {
+            'X-Api-Key': 'k1',
+            'api-key': 'k2',
+            'X-Auth-Token': 't1',
+            'X-Access-Token': 't2',
+            'X-Csrf-Token': 't3',
+            'X-Xsrf-Token': 't4',
+            'X-Session-Token': 't5',
+            'X-Amz-Security-Token': 't6',
+            'Api-Token': 't7',
+            'Gleap-Hash': 'h1',
+            'Gleap-Grant': 'g1',
+            'X-File-Session': 'f1',
+            'Accept': 'application/json',
+          },
+          payload: '',
+        },
+        response: {
+          status: 200,
+          headers: {
+            'x-session-token': 'rt1',
+            'Content-Type': 'application/json',
+          },
+          responseText: '',
+        },
+      })
+    );
+    expect(result.request?.headers).toEqual({
+      'X-Api-Key': REDACTED_VALUE,
+      'api-key': REDACTED_VALUE,
+      'X-Auth-Token': REDACTED_VALUE,
+      'X-Access-Token': REDACTED_VALUE,
+      'X-Csrf-Token': REDACTED_VALUE,
+      'X-Xsrf-Token': REDACTED_VALUE,
+      'X-Session-Token': REDACTED_VALUE,
+      'X-Amz-Security-Token': REDACTED_VALUE,
+      'Api-Token': REDACTED_VALUE,
+      'Gleap-Hash': REDACTED_VALUE,
+      'Gleap-Grant': REDACTED_VALUE,
+      'X-File-Session': REDACTED_VALUE,
+      'Accept': 'application/json',
+    });
+    expect(result.response?.headers).toEqual({
+      'x-session-token': REDACTED_VALUE,
+      'Content-Type': 'application/json',
+    });
   });
 });
 
@@ -250,6 +318,44 @@ describe('JSON bodies', () => {
     ]);
     expect(result.request?.payload).toBe(BODY_NOT_CAPTURED);
   });
+
+  it('fails closed when truncated JSON has object or array values under ignored keys', () => {
+    const marker = '\n… [truncated, 200000 bytes]';
+    const withObject = redactOne(
+      entry({
+        request: {
+          headers: {},
+          payload:
+            '{"credentials":{"secret":"abc","user":"u"},"other":"x' + marker,
+        },
+      }),
+      ['credentials']
+    );
+    expect(withObject.request?.payload).toBe(BODY_NOT_CAPTURED);
+
+    const withArray = redactOne(
+      entry({
+        response: {
+          status: 200,
+          headers: {},
+          responseText: '{"tokens":["t1","t2"],"more":"x' + marker,
+        },
+      }),
+      ['tokens']
+    );
+    expect(withArray.response?.responseText).toBe(BODY_NOT_CAPTURED);
+
+    const withDottedObject = redactOne(
+      entry({
+        request: {
+          headers: {},
+          payload: '{"user":{"secret":{"raw":"xyz"},"name":"a' + marker,
+        },
+      }),
+      ['user.secret']
+    );
+    expect(withDottedObject.request?.payload).toBe(BODY_NOT_CAPTURED);
+  });
 });
 
 describe('form bodies and query parameters', () => {
@@ -302,6 +408,87 @@ describe('form bodies and query parameters', () => {
       redactOne(entry({ url: 'https://api.example.com/a?page=2' }), ['token'])
         .url
     ).toBe('https://api.example.com/a?page=2');
+  });
+
+  it('strips userinfo from URLs while keeping @ in path, query and fragment', () => {
+    expect(
+      redactOne(entry({ url: 'https://user:pass@api.example.com/v1?page=1' }))
+        .url
+    ).toBe('https://***@api.example.com/v1?page=1');
+    expect(
+      redactOne(entry({ url: 'http://secret@api.example.com/v1' })).url
+    ).toBe('http://***@api.example.com/v1');
+    expect(
+      redactOne(entry({ url: 'https://user:p@ss@api.example.com/v1' })).url
+    ).toBe('https://***@api.example.com/v1');
+    expect(
+      redactOne(
+        entry({
+          url: 'https://api.example.com/users/alice@example.com?email=bob@example.com#alice@example.com',
+        })
+      ).url
+    ).toBe(
+      'https://api.example.com/users/alice@example.com?email=bob@example.com#alice@example.com'
+    );
+  });
+
+  it('redacts default sensitive query and fragment keys even with empty propsToIgnore', () => {
+    const queryUrl =
+      'https://api.example.com/auth?token=t1&access_token=t2&id_token=t3&refresh_token=t4&api_key=k1&apikey=k2&password=p1&secret=s1&jwt=j1&X-Amz-Security-Token=a1&X-Amz-Signature=a2&sig=s2&page=2';
+    expect(redactOne(entry({ url: queryUrl })).url).toBe(
+      'https://api.example.com/auth?token=[REDACTED]&access_token=[REDACTED]&id_token=[REDACTED]&refresh_token=[REDACTED]&api_key=[REDACTED]&apikey=[REDACTED]&password=[REDACTED]&secret=[REDACTED]&jwt=[REDACTED]&X-Amz-Security-Token=[REDACTED]&X-Amz-Signature=[REDACTED]&sig=[REDACTED]&page=2'
+    );
+
+    expect(
+      redactOne(
+        entry({
+          url: 'https://api.example.com/cb#access_token=abc&token_type=bearer',
+        })
+      ).url
+    ).toBe(
+      'https://api.example.com/cb#access_token=[REDACTED]&token_type=bearer'
+    );
+
+    expect(
+      redactOne(
+        entry({
+          url: 'https://api.example.com/app#/callback?id_token=xyz&state=ok',
+        })
+      ).url
+    ).toBe(
+      'https://api.example.com/app#/callback?id_token=[REDACTED]&state=ok'
+    );
+  });
+
+  it('supports bracketed query and form parameters', () => {
+    const formResult = redactOne(
+      entry({
+        request: {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          payload:
+            'user[name]=alice&user[password]=secret&user%5Btoken%5D=tok&keep=1',
+        },
+      }),
+      ['password', 'user.token']
+    );
+    expect(formResult.request?.payload).toBe('user[name]=alice&keep=1');
+
+    expect(
+      redactOne(
+        entry({
+          url: 'https://api.example.com/a?user[password]=secret&user[name]=alice',
+        }),
+        ['user.password']
+      ).url
+    ).toBe('https://api.example.com/a?user[name]=alice');
+
+    expect(
+      redactOne(
+        entry({
+          url: 'https://api.example.com/a?auth[token]=secret&page=1',
+        })
+      ).url
+    ).toBe('https://api.example.com/a?auth[token]=[REDACTED]&page=1');
   });
 });
 
