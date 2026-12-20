@@ -1,14 +1,14 @@
 package com.reactnativegleapsdk;
 
 import android.app.Activity;
-import android.os.Build;
+import android.app.Application;
+import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Base64;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
 
-import com.facebook.react.ReactApplication;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.bridge.ReactContextBaseJavaModule;
 import com.facebook.react.bridge.ReactMethod;
@@ -16,6 +16,7 @@ import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.ReadableMapKeySetIterator;
 import com.facebook.react.bridge.ReadableType;
+import com.facebook.react.bridge.UiThreadUtil;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.bridge.WritableNativeMap;
 import com.facebook.react.bridge.Promise;
@@ -30,8 +31,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -68,9 +69,12 @@ import io.gleap.callbacks.NotificationUnreadCountUpdatedCallback;
 @ReactModule(name = GleapsdkModule.NAME)
 public class GleapsdkModule extends ReactContextBaseJavaModule {
   public static final String NAME = "Gleapsdk";
-  private boolean isSilentBugReport = false;
   private volatile boolean invalidated = false;
   private final Map<String, GleapAgentToolResultCallback> pendingAgentToolExecutions = new ConcurrentHashMap<>();
+  private static final int AGENT_TOOL_PENDING_MAX = 32;
+  private static final String[] ALLOWED_ATTACHMENT_TYPES = {
+    "jpg", "jpeg", "svg", "png", "mp4", "webp", "xml", "plain", "json"
+  };
   // setUserJwtProvider: the native SDK's token requests waiting for the JS provider.
   private final Map<String, GleapUserJwtProvider.Callback> pendingUserJwtRequests = new ConcurrentHashMap<>();
   // The native SDK stops waiting for a token after 10 s; an unanswered request is forgotten a little later.
@@ -88,13 +92,19 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   // (dev reload, OTA update) or when the SDK was already initialized natively.
   @Nullable
   private static volatile String loadedFlowConfig = null;
+  @Nullable
+  private static volatile GleapsdkModule activeModule = null;
 
   public GleapsdkModule(ReactApplicationContext context) {
     super(context);
+    activeModule = this;
 
     Gleap.getInstance().setGetActivityCallback(new GetActivityCallback() {
       @Override
       public Activity getActivity() {
+        if (invalidated) {
+          return null;
+        }
         return context.getCurrentActivity();
       }
     });
@@ -128,148 +138,141 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
    */
   @ReactMethod
   public void initialize(String projectId) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            try {
-              Activity activity = getReactApplicationContext()
-                .getCurrentActivity();
-              if (activity != null && !invalidated) {
-                Gleap.getInstance().setApplicationType(APPLICATIONTYPE.REACTNATIVE);
-                Gleap.initialize(projectId, activity.getApplication());
-
-                try {
-                  JSONObject body = new JSONObject();
-                  body.put("page", "MainPage");
-                  Gleap.getInstance().trackEvent("pageView", body);
-                } catch (Exception ignore) {}
-
-                Gleap.getInstance().setWidgetOpenedCallback(new WidgetOpenedCallback() {
-                  @Override
-                  public void invoke() {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("widgetOpened", null);
-                  }
-                });
-
-                Gleap.getInstance().setAiToolExecutedCallback(new AiToolExecutedCallback() {
-                  @Override
-                  public void aiToolExecuted(JSONObject jsonObject) {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("toolExecution", jsonObject);
-                  }
-                });
-
-                Gleap.getInstance().setWidgetClosedCallback(new WidgetClosedCallback() {
-                  @Override
-                  public void invoke() {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("widgetClosed", null);
-                  }
-                });
-
-                registerConfigCallbacks();
-
-                Gleap.getInstance().setOutboundSentCallback(new OutboundSentCallback() {
-                  @Override
-                  public void invoke(JSONObject jsonObject) {
-                    try {
-                      getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                        .emit("outboundSent", jsonObject.toString());
-                    } catch (Exception exp) {}
-                  }
-                });
-
-                Gleap.getInstance().setFeedbackSentCallback(new FeedbackSentCallback() {
-                  @Override
-                  public void invoke(JSONObject jsonObject) {
-                    try {
-                      getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                        .emit("feedbackSent", jsonObject.toString());
-                    } catch (Exception exp) {}
-                  }
-                });
-
-                Gleap.getInstance().setFeedbackSendingFailedCallback(new FeedbackSendingFailedCallback() {
-                  @Override
-                  public void invoke(String message) {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("feedbackSendingFailed", message);
-                  }
-                });
-
-                Gleap.getInstance().setNotificationUnreadCountUpdatedCallback(new NotificationUnreadCountUpdatedCallback() {
-                  @Override
-                  public void invoke(int count) {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("notificationCountUpdated", count);
-                  }
-                });
-
-                Gleap.getInstance().setBannerHeightChangedCallback(new BannerHeightChangedCallback() {
-                  @Override
-                  public void invoke(int height) {
-                    emitToJs("bannerHeightChanged", height);
-                  }
-                });
-
-                Gleap.getInstance().registerCustomAction(new CustomActionCallback() {
-                  @Override
-                  public void invoke(String message, String shareToken) {
-                    JSONObject obj = new JSONObject();
-                    try {
-                      obj.put("name", message);
-                      if (shareToken != null) {
-                        obj.put("shareToken", shareToken);
-                      }
-                    } catch (JSONException e) {
-                      e.printStackTrace();
-                    }
-                    if (!invalidated) {
-                      getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                        .emit("customActionTriggered", obj.toString());
-                    }
-                  }
-                });
-
-                Gleap.getInstance().setFeedbackFlowStartedCallback(new FeedbackFlowStartedCallback() {
-                  @Override
-                  public void invoke(String message) {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("feedbackFlowStarted", message);
-                  }
-                });
-
-                Gleap.getInstance().setRegisterPushMessageGroupCallback(new RegisterPushMessageGroupCallback() {
-                  @Override
-                  public void invoke(String pushMessageGroup) {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("registerPushMessageGroup", pushMessageGroup);
-                  }
-                });
-
-                Gleap.getInstance().setUnRegisterPushMessageGroupCallback(new UnRegisterPushMessageGroupCallback() {
-                  @Override
-                  public void invoke(String pushMessageGroup) {
-                    getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-                      .emit("unregisterPushMessageGroup", pushMessageGroup);
-                  }
-                });
-
-                // Already initialized (JS reload, native initialize): the native SDK does not
-                // load the config again, so hand the loaded one to this JS context.
-                replayLoadedConfig();
-              }
-            } catch (Exception ex) {
-              System.out.println(ex);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            if (invalidated) {
+              return;
             }
+            ReactApplicationContext reactContext = getReactApplicationContext();
+            Activity activity = reactContext.getCurrentActivity();
+            Application application = null;
+            if (activity != null) {
+              application = activity.getApplication();
+            } else {
+              Context appContext = reactContext.getApplicationContext();
+              if (appContext instanceof Application) {
+                application = (Application) appContext;
+              }
+            }
+            if (application == null) {
+              return;
+            }
+
+            Gleap.getInstance().setApplicationType(APPLICATIONTYPE.REACTNATIVE);
+            Gleap.initialize(projectId, application);
+
+            try {
+              JSONObject body = new JSONObject();
+              body.put("page", "MainPage");
+              Gleap.getInstance().trackEvent("pageView", body);
+            } catch (Exception ignore) {}
+
+            Gleap.getInstance().setWidgetOpenedCallback(new WidgetOpenedCallback() {
+              @Override
+              public void invoke() {
+                emitToJs("widgetOpened", null);
+              }
+            });
+
+            Gleap.getInstance().setAiToolExecutedCallback(new AiToolExecutedCallback() {
+              @Override
+              public void aiToolExecuted(JSONObject jsonObject) {
+                emitToJs("toolExecution", jsonObject != null ? jsonObject.toString() : "{}");
+              }
+            });
+
+            Gleap.getInstance().setWidgetClosedCallback(new WidgetClosedCallback() {
+              @Override
+              public void invoke() {
+                emitToJs("widgetClosed", null);
+              }
+            });
+
+            registerConfigCallbacks();
+
+            Gleap.getInstance().setOutboundSentCallback(new OutboundSentCallback() {
+              @Override
+              public void invoke(JSONObject jsonObject) {
+                emitToJs("outboundSent", jsonObject != null ? jsonObject.toString() : "{}");
+              }
+            });
+
+            Gleap.getInstance().setFeedbackSentCallback(new FeedbackSentCallback() {
+              @Override
+              public void invoke(JSONObject jsonObject) {
+                emitToJs("feedbackSent", jsonObject != null ? jsonObject.toString() : "{}");
+              }
+            });
+
+            Gleap.getInstance().setFeedbackSendingFailedCallback(new FeedbackSendingFailedCallback() {
+              @Override
+              public void invoke(String message) {
+                emitToJs("feedbackSendingFailed", message);
+              }
+            });
+
+            Gleap.getInstance().setNotificationUnreadCountUpdatedCallback(new NotificationUnreadCountUpdatedCallback() {
+              @Override
+              public void invoke(int count) {
+                emitToJs("notificationCountUpdated", count);
+              }
+            });
+
+            Gleap.getInstance().setBannerHeightChangedCallback(new BannerHeightChangedCallback() {
+              @Override
+              public void invoke(int height) {
+                emitToJs("bannerHeightChanged", height);
+              }
+            });
+
+            Gleap.getInstance().registerCustomAction(new CustomActionCallback() {
+              @Override
+              public void invoke(String message, String shareToken) {
+                JSONObject obj = new JSONObject();
+                try {
+                  obj.put("name", message);
+                  if (shareToken != null) {
+                    obj.put("shareToken", shareToken);
+                  }
+                } catch (JSONException e) {
+                  e.printStackTrace();
+                }
+                emitToJs("customActionTriggered", obj.toString());
+              }
+            });
+
+            Gleap.getInstance().setFeedbackFlowStartedCallback(new FeedbackFlowStartedCallback() {
+              @Override
+              public void invoke(String message) {
+                emitToJs("feedbackFlowStarted", message);
+              }
+            });
+
+            Gleap.getInstance().setRegisterPushMessageGroupCallback(new RegisterPushMessageGroupCallback() {
+              @Override
+              public void invoke(String pushMessageGroup) {
+                emitToJs("registerPushMessageGroup", pushMessageGroup);
+              }
+            });
+
+            Gleap.getInstance().setUnRegisterPushMessageGroupCallback(new UnRegisterPushMessageGroupCallback() {
+              @Override
+              public void invoke(String pushMessageGroup) {
+                emitToJs("unregisterPushMessageGroup", pushMessageGroup);
+              }
+            });
+
+            // Already initialized (JS reload, native initialize): the native SDK does not
+            // load the config again, so hand the loaded one to this JS context.
+            replayLoadedConfig();
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   private void registerConfigCallbacks() {
@@ -308,15 +311,21 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     emitToJs("initialized", null);
   }
 
-  private void emitToJs(String eventName, @Nullable Object data) {
+  private boolean emitToJs(String eventName, @Nullable Object data) {
     if (invalidated) {
-      return;
+      return false;
     }
     try {
-      getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
+      ReactApplicationContext reactContext = getReactApplicationContext();
+      if (reactContext == null || !reactContext.hasActiveReactInstance()) {
+        return false;
+      }
+      reactContext.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
         .emit(eventName, data);
+      return true;
     } catch (Exception ex) {
       System.out.println(ex);
+      return false;
     }
   }
 
@@ -354,101 +363,79 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void isUserIdentified(final Promise promise) {
-    Runnable resolveIsUserIdentified = new Runnable() {
-      @Override
-      public void run() {
-        try {
-          promise.resolve(Gleap.getInstance().isUserIdentified());
-        } catch (Exception ex) {
-          promise.resolve(false);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            promise.resolve(Gleap.getInstance().isUserIdentified());
+          } catch (Exception ex) {
+            promise.resolve(false);
+          }
         }
-      }
-    };
-
-    try {
-      getActivitySafe().runOnUiThread(resolveIsUserIdentified);
-    } catch (NoUiThreadException e) {
-      // No activity (e.g. in the background): answer right away so the promise settles.
-      resolveIsUserIdentified.run();
-    }
+      });
   }
 
   @ReactMethod
   public void openProtectedFileFromUrl(final String url, final Promise promise) {
-    Runnable resolveOpenProtectedFile = new Runnable() {
-      @Override
-      public void run() {
-        try {
-          promise.resolve(Gleap.getInstance().openProtectedFileFromUrl(url));
-        } catch (Exception ex) {
-          promise.resolve(false);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            promise.resolve(Gleap.getInstance().openProtectedFileFromUrl(url));
+          } catch (Exception ex) {
+            promise.resolve(false);
+          }
         }
-      }
-    };
-
-    try {
-      getActivitySafe().runOnUiThread(resolveOpenProtectedFile);
-    } catch (NoUiThreadException e) {
-      // No activity yet: queue the file right away so the promise settles.
-      resolveOpenProtectedFile.run();
-    }
+      });
   }
 
   @ReactMethod
   public void getIdentity(final Promise promise) {
-    Runnable resolveIdentity = new Runnable() {
-      @Override
-      public void run() {
-        try {
-          GleapSessionProperties gleapUser = Gleap.getInstance().getIdentity();
-          if (gleapUser != null) {
-            WritableMap map = new WritableNativeMap();
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            GleapSessionProperties gleapUser = Gleap.getInstance().getIdentity();
+            if (gleapUser != null) {
+              WritableMap map = new WritableNativeMap();
 
-            map.putString("userId", gleapUser.getUserId());
-            map.putString("phone", gleapUser.getPhone());
-            map.putString("email", gleapUser.getEmail());
-            map.putString("name", gleapUser.getName());
-            map.putDouble("value", gleapUser.getValue());
-            map.putDouble("sla", gleapUser.getSla());
-            map.putString("plan", gleapUser.getPlan());
-            map.putString("companyName", gleapUser.getCompanyName());
-            map.putString("companyId", gleapUser.getCompanyId());
-            map.putString("avatar", gleapUser.getAvatar());
+              map.putString("userId", gleapUser.getUserId());
+              map.putString("phone", gleapUser.getPhone());
+              map.putString("email", gleapUser.getEmail());
+              map.putString("name", gleapUser.getName());
+              map.putDouble("value", gleapUser.getValue());
+              map.putDouble("sla", gleapUser.getSla());
+              map.putString("plan", gleapUser.getPlan());
+              map.putString("companyName", gleapUser.getCompanyName());
+              map.putString("companyId", gleapUser.getCompanyId());
+              map.putString("avatar", gleapUser.getAvatar());
 
-            promise.resolve(map);
-          } else {
+              promise.resolve(map);
+            } else {
+              promise.resolve(null);
+            }
+          } catch (Exception ex) {
             promise.resolve(null);
           }
-        } catch (Exception ex) {
-          promise.resolve(null);
         }
-      }
-    };
-
-    try {
-      getActivitySafe().runOnUiThread(resolveIdentity);
-    } catch (NoUiThreadException e) {
-      // No activity (e.g. in the background): answer right away so the promise settles.
-      resolveIdentity.run();
-    }
+      });
   }
 
   @ReactMethod
   public void close() {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            try {
-              Gleap.getInstance().close();
-            } catch (Exception ex) {
-            }
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Gleap.getInstance().close();
+          } catch (Exception ex) {
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
@@ -462,45 +449,35 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void isOpened(final Promise promise) {
-    Runnable resolveIsOpened = new Runnable() {
-      @Override
-      public void run() {
-        try {
-          promise.resolve(Gleap.getInstance().isOpened());
-        } catch (Exception ex) {
-          promise.resolve(false);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            promise.resolve(Gleap.getInstance().isOpened());
+          } catch (Exception ex) {
+            promise.resolve(false);
+          }
         }
-      }
-    };
-
-    try {
-      getActivitySafe().runOnUiThread(resolveIsOpened);
-    } catch (NoUiThreadException e) {
-      // No activity (e.g. in the background): answer right away so the promise settles.
-      resolveIsOpened.run();
-    }
+      });
   }
 
   /**
-   * Start bug report manually by calling this function.
+   * Show or hide the floating feedback button.
    */
   @ReactMethod
   public void showFeedbackButton(boolean show) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            try {
-              Gleap.getInstance().showFeedbackButton(show);
-            } catch (Exception e) {
-              System.out.println(e);
-            }
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Gleap.getInstance().showFeedbackButton(show);
+          } catch (Exception e) {
+            System.out.println(e);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   /**
@@ -547,6 +524,16 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     }
   }
 
+  private static Gleap.SEVERITY parseSeverity(@Nullable String priority) {
+    if ("MEDIUM".equals(priority)) {
+      return Gleap.SEVERITY.MEDIUM;
+    }
+    if ("HIGH".equals(priority)) {
+      return Gleap.SEVERITY.HIGH;
+    }
+    return Gleap.SEVERITY.LOW;
+  }
+
   /**
    * Manually start a silent bug reporting workflow.
    */
@@ -554,25 +541,17 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   public void sendSilentCrashReport(
     String description,
     String priority) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            isSilentBugReport = true;
-            Gleap.SEVERITY severity = Gleap.SEVERITY.LOW;
-            if ("MEDIUM".equals(priority)) {
-              severity = Gleap.SEVERITY.MEDIUM;
-            }
-            if ("HIGH".equals(priority)) {
-              severity = Gleap.SEVERITY.HIGH;
-            }
-            Gleap.getInstance().sendSilentCrashReport(description, severity);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Gleap.getInstance().sendSilentCrashReport(description, parseSeverity(priority));
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   /**
@@ -583,52 +562,43 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     String description,
     String priority,
     ReadableMap data) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
             JSONObject jsonObject = new JSONObject();
             try {
               jsonObject = GleapUtil.convertMapToJson(data);
             } catch (Exception ex) {
             }
-
-            isSilentBugReport = true;
-            Gleap.SEVERITY severity = Gleap.SEVERITY.LOW;
-            if ("MEDIUM".equals(priority)) {
-              severity = Gleap.SEVERITY.MEDIUM;
-            }
-            if ("HIGH".equals(priority)) {
-              severity = Gleap.SEVERITY.HIGH;
-            }
-            Gleap.getInstance().sendSilentCrashReport(description, severity, jsonObject);
+            Gleap.getInstance().sendSilentCrashReport(description, parseSeverity(priority), jsonObject);
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
   public void preFillForm(
     ReadableMap data) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
             JSONObject jsonObject = new JSONObject();
             try {
               jsonObject = GleapUtil.convertMapToJson(data);
             } catch (Exception ex) {
             }
             PrefillHelper.getInstancen().setPrefillData(jsonObject);
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
@@ -646,209 +616,150 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
 
   }
 
+  private static boolean hasNonNull(JSONObject jsonObject, String key) {
+    return jsonObject.has(key) && !jsonObject.isNull(key);
+  }
+
+  private GleapSessionProperties buildSessionProperties(@Nullable ReadableMap data) {
+    GleapSessionProperties gleapUserSession = new GleapSessionProperties();
+    if (data == null) {
+      return gleapUserSession;
+    }
+    try {
+      JSONObject jsonObject = GleapUtil.convertMapToJson(data);
+      if (hasNonNull(jsonObject, "name")) {
+        gleapUserSession.setName(jsonObject.getString("name"));
+      }
+      if (hasNonNull(jsonObject, "email")) {
+        gleapUserSession.setEmail(jsonObject.getString("email"));
+      }
+      if (hasNonNull(jsonObject, "phone")) {
+        gleapUserSession.setPhone(jsonObject.getString("phone"));
+      }
+      if (hasNonNull(jsonObject, "value")) {
+        double value = jsonObject.optDouble("value", Double.NaN);
+        if (!Double.isNaN(value)) {
+          gleapUserSession.setValue(value);
+        }
+      }
+      if (hasNonNull(jsonObject, "sla")) {
+        double sla = jsonObject.optDouble("sla", Double.NaN);
+        if (!Double.isNaN(sla)) {
+          gleapUserSession.setSla(sla);
+        }
+      }
+      if (hasNonNull(jsonObject, "plan")) {
+        gleapUserSession.setPlan(jsonObject.getString("plan"));
+      }
+      if (hasNonNull(jsonObject, "companyName")) {
+        gleapUserSession.setCompanyName(jsonObject.getString("companyName"));
+      }
+      if (hasNonNull(jsonObject, "companyId")) {
+        gleapUserSession.setCompanyId(jsonObject.getString("companyId"));
+      }
+      if (hasNonNull(jsonObject, "avatar")) {
+        gleapUserSession.setAvatar(jsonObject.getString("avatar"));
+      }
+      if (hasNonNull(jsonObject, "customData")) {
+        JSONObject customData = jsonObject.optJSONObject("customData");
+        if (customData != null) {
+          gleapUserSession.setCustomData(customData);
+        }
+      }
+    } catch (JSONException e) {
+      e.printStackTrace();
+    }
+    return gleapUserSession;
+  }
+
   @ReactMethod
   public void updateContact(ReadableMap data) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            JSONObject jsonObject = null;
-            GleapSessionProperties gleapUserSession = new GleapSessionProperties();
-            try {
-              jsonObject = GleapUtil.convertMapToJson(data);
-              if (jsonObject.has("name")) {
-                gleapUserSession.setName(jsonObject.getString("name"));
-              }
-              if (jsonObject.has("email")) {
-                gleapUserSession.setEmail(jsonObject.getString("email"));
-              }
-              if (jsonObject.has("phone")) {
-                gleapUserSession.setPhone(jsonObject.getString("phone"));
-              }
-              if (jsonObject.has("value")) {
-                gleapUserSession.setValue(jsonObject.getDouble("value"));
-              }
-              if (jsonObject.has("sla")) {
-                gleapUserSession.setSla(jsonObject.getDouble("sla"));
-              }
-              if (jsonObject.has("plan")) {
-                gleapUserSession.setPlan(jsonObject.getString("plan"));
-              }
-              if (jsonObject.has("companyName")) {
-                gleapUserSession.setCompanyName(jsonObject.getString("companyName"));
-              }
-              if (jsonObject.has("companyId")) {
-                gleapUserSession.setCompanyId(jsonObject.getString("companyId"));
-              }
-              if (jsonObject.has("avatar")) {
-                gleapUserSession.setAvatar(jsonObject.getString("avatar"));
-              }
-              if (jsonObject.has("customData")) {
-                gleapUserSession.setCustomData(jsonObject.getJSONObject("customData"));
-              }
-            } catch (JSONException e) {
-              e.printStackTrace();
-            }
-
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
             if (Gleap.getInstance() == null) {
               return;
             }
-            Gleap.getInstance().updateContact(gleapUserSession);
+            Gleap.getInstance().updateContact(buildSessionProperties(data));
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
   public void identify(String userid, ReadableMap data) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            JSONObject jsonObject = null;
-            GleapSessionProperties gleapUserSession = new GleapSessionProperties();
-            try {
-              jsonObject = GleapUtil.convertMapToJson(data);
-              if (jsonObject.has("name")) {
-                gleapUserSession.setName(jsonObject.getString("name"));
-              }
-              if (jsonObject.has("email")) {
-                gleapUserSession.setEmail(jsonObject.getString("email"));
-              }
-              if (jsonObject.has("phone")) {
-                gleapUserSession.setPhone(jsonObject.getString("phone"));
-              }
-              if (jsonObject.has("value")) {
-                gleapUserSession.setValue(jsonObject.getDouble("value"));
-              }
-              if (jsonObject.has("sla")) {
-                gleapUserSession.setSla(jsonObject.getDouble("sla"));
-              }
-              if (jsonObject.has("plan")) {
-                gleapUserSession.setPlan(jsonObject.getString("plan"));
-              }
-              if (jsonObject.has("companyName")) {
-                gleapUserSession.setCompanyName(jsonObject.getString("companyName"));
-              }
-              if (jsonObject.has("companyId")) {
-                gleapUserSession.setCompanyId(jsonObject.getString("companyId"));
-              }
-              if (jsonObject.has("avatar")) {
-                gleapUserSession.setAvatar(jsonObject.getString("avatar"));
-              }
-              if (jsonObject.has("customData")) {
-                gleapUserSession.setCustomData(jsonObject.getJSONObject("customData"));
-              }
-            } catch (JSONException e) {
-              e.printStackTrace();
-            }
-
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
             if (Gleap.getInstance() == null) {
               return;
             }
-            Gleap.getInstance().identifyContact(userid, gleapUserSession);
+            Gleap.getInstance().identifyContact(userid, buildSessionProperties(data));
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
   public void trackPage(String pageName) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            try {
-              JSONObject body = new JSONObject();
-              body.put("page", pageName);
-              Gleap.getInstance().trackEvent("pageView", body);
-            } catch (Exception ignore) {
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            if (pageName == null) {
+              return;
             }
+            JSONObject body = new JSONObject();
+            body.put("page", pageName);
+            Gleap.getInstance().trackEvent("pageView", body);
+          } catch (Exception ignore) {
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
   public void identifyWithUserHash(String userid, ReadableMap data, String hash) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            JSONObject jsonObject = null;
-            GleapSessionProperties gleapUserSession = new GleapSessionProperties();
-            try {
-              jsonObject = GleapUtil.convertMapToJson(data);
-              if (jsonObject.has("name")) {
-                gleapUserSession.setName(jsonObject.getString("name"));
-              }
-              if (jsonObject.has("email")) {
-                gleapUserSession.setEmail(jsonObject.getString("email"));
-              }
-              if (jsonObject.has("phone")) {
-                gleapUserSession.setPhone(jsonObject.getString("phone"));
-              }
-              if (jsonObject.has("plan")) {
-                gleapUserSession.setPlan(jsonObject.getString("plan"));
-              }
-              if (jsonObject.has("companyName")) {
-                gleapUserSession.setCompanyName(jsonObject.getString("companyName"));
-              }
-              if (jsonObject.has("companyId")) {
-                gleapUserSession.setCompanyId(jsonObject.getString("companyId"));
-              }
-              if (jsonObject.has("avatar")) {
-                gleapUserSession.setAvatar(jsonObject.getString("avatar"));
-              }
-              if (jsonObject.has("value")) {
-                gleapUserSession.setValue(jsonObject.getDouble("value"));
-              }
-              if (jsonObject.has("sla")) {
-                gleapUserSession.setSla(jsonObject.getDouble("sla"));
-              }
-              if (jsonObject.has("customData")) {
-                gleapUserSession.setCustomData(jsonObject.getJSONObject("customData"));
-              }
-            } catch (JSONException e) {
-              e.printStackTrace();
-            }
-
-            gleapUserSession.setHash(hash);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
             if (Gleap.getInstance() == null) {
               return;
             }
-
+            GleapSessionProperties gleapUserSession = buildSessionProperties(data);
+            gleapUserSession.setHash(hash);
             Gleap.getInstance().identifyContact(userid, gleapUserSession);
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   @ReactMethod
   public void clearIdentity() {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
             Gleap.getInstance().clearIdentity();
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
-    }
+        }
+      });
   }
 
   /**
@@ -993,11 +904,25 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void registerAgentTool(String name) {
     try {
+      if (name == null || name.isEmpty()) {
+        return;
+      }
       Gleap.getInstance().registerAgentTool(name, new GleapAgentToolHandler() {
         @Override
         public void execute(JSONObject params, GleapAgentToolResultCallback callback) {
+          if (callback == null) {
+            return;
+          }
+          String executionId = null;
           try {
-            String executionId = UUID.randomUUID().toString();
+            if (invalidated) {
+              callback.onResult("Tool execution failed: React Native bridge is not active.");
+              return;
+            }
+            if (pendingAgentToolExecutions.size() >= AGENT_TOOL_PENDING_MAX) {
+              clearPendingAgentToolExecutions("Tool execution cancelled: too many pending requests.");
+            }
+            executionId = UUID.randomUUID().toString();
             pendingAgentToolExecutions.put(executionId, callback);
 
             JSONObject eventData = new JSONObject();
@@ -1005,10 +930,19 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
             eventData.put("name", name);
             eventData.put("params", params != null ? params : new JSONObject());
 
-            getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-              .emit("agentToolExecution", eventData.toString());
+            if (!emitToJs("agentToolExecution", eventData.toString())) {
+              GleapAgentToolResultCallback pending = pendingAgentToolExecutions.remove(executionId);
+              if (pending != null) {
+                pending.onResult("Tool execution failed: React Native bridge is not active.");
+              }
+            }
           } catch (Exception e) {
-            callback.onResult("Tool execution failed: " + e.getMessage());
+            GleapAgentToolResultCallback pending = executionId != null
+              ? pendingAgentToolExecutions.remove(executionId)
+              : callback;
+            if (pending != null) {
+              pending.onResult("Tool execution failed: " + e.getMessage());
+            }
           }
         }
       });
@@ -1078,33 +1012,48 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     try {
       if (!enabled) {
         Gleap.getInstance().setUserJwtProvider(null);
+        clearPendingUserJwtRequests();
         return;
       }
       Gleap.getInstance().setUserJwtProvider(new GleapUserJwtProvider() {
         @Override
         public void fetchToken(Callback callback) {
+          if (callback == null) {
+            return;
+          }
+          String requestId = null;
           try {
             if (invalidated) {
               callback.onToken(null);
               return;
             }
-            final String requestId = UUID.randomUUID().toString();
+            requestId = UUID.randomUUID().toString();
             if (pendingUserJwtRequests.size() >= USER_JWT_PENDING_MAX) {
-              pendingUserJwtRequests.clear();
+              clearPendingUserJwtRequests();
             }
             pendingUserJwtRequests.put(requestId, callback);
+            final String scheduledId = requestId;
             userJwtHandler.postDelayed(new Runnable() {
               @Override
               public void run() {
-                pendingUserJwtRequests.remove(requestId);
+                pendingUserJwtRequests.remove(scheduledId);
               }
             }, USER_JWT_REQUEST_FORGET_MS);
             JSONObject eventData = new JSONObject();
             eventData.put("requestId", requestId);
-            getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-              .emit("userJwtRequested", eventData.toString());
+            if (!emitToJs("userJwtRequested", eventData.toString())) {
+              GleapUserJwtProvider.Callback pending = pendingUserJwtRequests.remove(requestId);
+              if (pending != null) {
+                pending.onToken(null);
+              }
+            }
           } catch (Exception e) {
-            callback.onToken(null);
+            GleapUserJwtProvider.Callback pending = requestId != null
+              ? pendingUserJwtRequests.remove(requestId)
+              : callback;
+            if (pending != null) {
+              pending.onToken(null);
+            }
           }
         }
       });
@@ -1198,18 +1147,30 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
    */
   @ReactMethod
   public void setActivationMethods(ReadableArray activationMethods) {
-    ArrayList<GleapActivationMethod> internalActivationMethods = new ArrayList<>();
-    for (int i = 0; i < activationMethods.size(); i++) {
-      if (activationMethods.getString(i).equalsIgnoreCase("SHAKE")) {
-        internalActivationMethods.add(GleapActivationMethod.SHAKE);
+    try {
+      ArrayList<GleapActivationMethod> internalActivationMethods = new ArrayList<>();
+      if (activationMethods != null) {
+        for (int i = 0; i < activationMethods.size(); i++) {
+          if (activationMethods.getType(i) != ReadableType.String) {
+            continue;
+          }
+          String method = activationMethods.getString(i);
+          if (method == null) {
+            continue;
+          }
+          if (method.equalsIgnoreCase("SHAKE")) {
+            internalActivationMethods.add(GleapActivationMethod.SHAKE);
+          } else if (method.equalsIgnoreCase("SCREENSHOT")) {
+            internalActivationMethods.add(GleapActivationMethod.SCREENSHOT);
+          }
+        }
       }
-      if (activationMethods.getString(i).equalsIgnoreCase("SCREENSHOT")) {
-        internalActivationMethods.add(GleapActivationMethod.SCREENSHOT);
+      if (Gleap.getInstance() != null) {
+        Gleap.getInstance().setActivationMethods(
+          internalActivationMethods.toArray(new GleapActivationMethod[internalActivationMethods.size()]));
       }
-    }
-    if (Gleap.getInstance() != null) {
-      Gleap.getInstance().setActivationMethods(
-        internalActivationMethods.toArray(new GleapActivationMethod[internalActivationMethods.size()]));
+    } catch (Exception ex) {
+      System.out.println(ex);
     }
   }
 
@@ -1238,6 +1199,22 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     }
   }
 
+  private static String[] readableArrayToStringArray(@Nullable ReadableArray array) {
+    if (array == null) {
+      return new String[0];
+    }
+    ArrayList<String> list = new ArrayList<>(array.size());
+    for (int i = 0; i < array.size(); i++) {
+      if (array.getType(i) == ReadableType.String) {
+        String item = array.getString(i);
+        if (item != null) {
+          list.add(item);
+        }
+      }
+    }
+    return list.toArray(new String[0]);
+  }
+
   /**
    * Manually sets the network log blacklist.
    *
@@ -1246,15 +1223,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void setNetworkLogsBlacklist(ReadableArray networkLogBlacklist) {
     try {
-      String[] networkLogBlacklistArray = new String[networkLogBlacklist.size()];
-      for (int i = 0; i < networkLogBlacklist.size(); i++) {
-        try {
-          networkLogBlacklistArray[i] = networkLogBlacklist.getString(i);
-        } catch (Exception e) {
-          e.printStackTrace();
-        }
-      }
-      Gleap.getInstance().setNetworkLogsBlacklist(networkLogBlacklistArray);
+      Gleap.getInstance().setNetworkLogsBlacklist(readableArrayToStringArray(networkLogBlacklist));
     } catch (Exception ex) {
       System.out.println(ex);
     }
@@ -1268,15 +1237,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void setNetworkLogPropsToIgnore(ReadableArray networkLogPropsToIgnore) {
     try {
-      String[] networkLogPropsToIgnoreArray = new String[networkLogPropsToIgnore.size()];
-      for (int i = 0; i < networkLogPropsToIgnore.size(); i++) {
-        try {
-          networkLogPropsToIgnoreArray[i] = networkLogPropsToIgnore.getString(i);
-        } catch (Exception e) {
-          e.printStackTrace();
-        }
-      }
-      Gleap.getInstance().setNetworkLogPropsToIgnore(networkLogPropsToIgnoreArray);
+      Gleap.getInstance().setNetworkLogPropsToIgnore(readableArrayToStringArray(networkLogPropsToIgnore));
     } catch (Exception ex) {
       System.out.println(ex);
     }
@@ -1291,15 +1252,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void setEnvDataPropsToIgnore(ReadableArray envDataPropsToIgnore) {
     try {
-      String[] envDataPropsToIgnoreArray = new String[envDataPropsToIgnore.size()];
-      for (int i = 0; i < envDataPropsToIgnore.size(); i++) {
-        try {
-          envDataPropsToIgnoreArray[i] = envDataPropsToIgnore.getString(i);
-        } catch (Exception e) {
-          e.printStackTrace();
-        }
-      }
-      Gleap.getInstance().setEnvDataPropsToIgnore(envDataPropsToIgnoreArray);
+      Gleap.getInstance().setEnvDataPropsToIgnore(readableArrayToStringArray(envDataPropsToIgnore));
     } catch (Exception ex) {
       System.out.println(ex);
     }
@@ -1313,15 +1266,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void setTags(ReadableArray tags) {
     try {
-      String[] tagsArray = new String[tags.size()];
-      for (int i = 0; i < tags.size(); i++) {
-        try {
-          tagsArray[i] = tags.getString(i);
-        } catch (Exception e) {
-          e.printStackTrace();
-        }
-      }
-      Gleap.getInstance().setTags(tagsArray);
+      Gleap.getInstance().setTags(readableArrayToStringArray(tags));
     } catch (Exception ex) {
       System.out.println(ex);
     }
@@ -1345,47 +1290,58 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     }
   }
 
-  @RequiresApi(api = Build.VERSION_CODES.O)
-  @ReactMethod
   /**
    * Attaches a file to the bug report
    *
-   * @param file The file to attach to the bug report
+   * @param base64file Base64-encoded file contents (with optional data URI prefix).
+   * @param fileName   The attachment file name.
    * @author Gleap
    */
-  void addAttachment(String base64file, String fileName) {
+  @ReactMethod
+  public void addAttachment(String base64file, String fileName) {
     try {
-      if (checkAllowedEndings(fileName)) {
-        String[] splittedBase64File = base64file.split(",");
-        byte[] data;
-        if (splittedBase64File.length == 2) {
-          data = Base64.getDecoder().decode(splittedBase64File[1]);
-        } else {
-          data = Base64.getDecoder().decode(splittedBase64File[0]);
-        }
+      if (base64file == null || base64file.isEmpty() || fileName == null || fileName.trim().isEmpty()) {
+        return;
+      }
 
-        String mimetype = extractMimeType(base64file);
-        String[] splitted = mimetype.split("/");
-        String fileNameConcated = fileName;
-        if (splitted.length == 2 && !fileName.contains(".")) {
-          fileNameConcated += "." + splitted[1];
-        }
+      String mimetype = extractMimeType(base64file);
+      String[] splitted = mimetype.split("/");
+      String fileNameConcated = fileName.trim();
+      if (splitted.length == 2 && !fileNameConcated.contains(".")) {
+        fileNameConcated += "." + splitted[1];
+      }
 
-        File file = new File(getReactApplicationContext().getCacheDir() + "/" + fileNameConcated);
-        if (!file.exists()) {
-          file.createNewFile();
-        }
-        try (OutputStream stream = new FileOutputStream(file)) {
-          stream.write(data);
-        } catch (Exception e) {
-          e.printStackTrace();
-        }
+      if (!checkAllowedEndings(fileNameConcated)) {
+        return;
+      }
 
-        if (file.exists()) {
-          Gleap.getInstance().addAttachment(file);
-        } else {
-          System.err.println("Gleap: The file is not existing.");
-        }
+      File cacheDir = getReactApplicationContext().getCacheDir();
+      if (cacheDir == null) {
+        return;
+      }
+      File canonicalCacheDir = cacheDir.getCanonicalFile();
+      File file = new File(canonicalCacheDir, fileNameConcated).getCanonicalFile();
+      String cachePrefix = canonicalCacheDir.getPath();
+      if (!cachePrefix.endsWith(File.separator)) {
+        cachePrefix += File.separator;
+      }
+      if (!file.getPath().startsWith(cachePrefix) || !canonicalCacheDir.equals(file.getParentFile())) {
+        System.err.println("Gleap: Invalid attachment file name.");
+        return;
+      }
+
+      String[] splittedBase64File = base64file.split(",", 2);
+      String encodedPayload = splittedBase64File.length == 2 ? splittedBase64File[1] : splittedBase64File[0];
+      byte[] data = Base64.decode(encodedPayload, Base64.DEFAULT);
+
+      try (OutputStream stream = new FileOutputStream(file)) {
+        stream.write(data);
+      }
+
+      if (file.exists()) {
+        Gleap.getInstance().addAttachment(file);
+      } else {
+        System.err.println("Gleap: The file is not existing.");
       }
     } catch (Exception e) {
       e.printStackTrace();
@@ -1409,9 +1365,11 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
   private String extractMimeType(final String encoded) {
     final Pattern mime = Pattern.compile("^data:([a-zA-Z0-9]+/[a-zA-Z0-9]+).*,.*");
     final Matcher matcher = mime.matcher(encoded);
-    if (!matcher.find())
+    if (!matcher.find()) {
       return "";
-    return matcher.group(1).toLowerCase();
+    }
+    String group = matcher.group(1);
+    return group != null ? group.toLowerCase(Locale.ROOT) : "";
   }
 
   @ReactMethod
@@ -1426,31 +1384,37 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void logWithLogLevel(String msg, String logLevel) {
-    GleapLogLevel ll;
-    switch (logLevel) {
-      case "WARNING":
+    try {
+      if (msg == null) {
+        return;
+      }
+      GleapLogLevel ll;
+      if ("WARNING".equals(logLevel)) {
         ll = GleapLogLevel.WARNING;
-        break;
-      case "ERROR":
+      } else if ("ERROR".equals(logLevel)) {
         ll = GleapLogLevel.ERROR;
-        break;
-      default:
+      } else {
         ll = GleapLogLevel.INFO;
+      }
+      Gleap.getInstance().log(msg, ll);
+    } catch (Exception ex) {
+      System.out.println(ex);
     }
-    Gleap.getInstance().log(msg, ll);
   }
 
   @ReactMethod
   public void showSurvey(String surveyId, String format) {
-    SurveyType surveyFormat;
-    switch (format) {
-      case "survey_full":
-        surveyFormat = SurveyType.SURVEY_FULL;
-        break;
-      default:
-        surveyFormat = SurveyType.SURVEY;
+    try {
+      if (surveyId == null) {
+        return;
+      }
+      SurveyType surveyFormat = "survey_full".equals(format)
+        ? SurveyType.SURVEY_FULL
+        : SurveyType.SURVEY;
+      Gleap.getInstance().showSurvey(surveyId, surveyFormat);
+    } catch (Exception ex) {
+      System.out.println(ex);
     }
-    Gleap.getInstance().showSurvey(surveyId, surveyFormat);
   }
 
   @ReactMethod
@@ -1483,20 +1447,17 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void handlePushNotification(ReadableMap notificationData) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            try {
-              JSONObject jsonObject = GleapUtil.convertMapToJson(notificationData);
-              Gleap.getInstance().handlePushNotification(jsonObject);
-            } catch (Exception ignore) {
-            }
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            JSONObject jsonObject = GleapUtil.convertMapToJson(notificationData);
+            Gleap.getInstance().handlePushNotification(jsonObject);
+          } catch (Exception ignore) {
           }
-        });
-    } catch (NoUiThreadException e) {
-    }
+        }
+      });
   }
 
   @ReactMethod
@@ -1585,16 +1546,17 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
 
   @ReactMethod
   public void setDisableInAppNotifications(Boolean disableInAppNotifications) {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            Gleap.getInstance().setDisableInAppNotifications(disableInAppNotifications);
+    UiThreadUtil.runOnUiThread(
+      new Runnable() {
+        @Override
+        public void run() {
+          try {
+            Gleap.getInstance().setDisableInAppNotifications(Boolean.TRUE.equals(disableInAppNotifications));
+          } catch (Exception ex) {
+            System.out.println(ex);
           }
-        });
-    } catch (NoUiThreadException e) {
-    }
+        }
+      });
   }
 
   /**
@@ -1703,10 +1665,7 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     }
     String flushId = UUID.randomUUID().toString();
     pendingLogFlushes.put(flushId, done);
-    try {
-      getReactApplicationContext().getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class)
-        .emit("flushLogs", flushId);
-    } catch (Exception ex) {
+    if (!emitToJs("flushLogs", flushId)) {
       finishLogFlush(flushId);
     }
   }
@@ -1828,68 +1787,90 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
     }
   }
 
-  private boolean checkAllowedEndings(String fileName) {
-    String[] fileType = fileName.split("\\.");
-    String[] allowedTypes = {"jpg", "jpeg", "svg", "png", "mp4", "webp", "xml", "plain", "xml", "json"};
-    if (fileType.length <= 1) {
+  private boolean checkAllowedEndings(@Nullable String fileName) {
+    if (fileName == null) {
       return false;
     }
-    boolean found = false;
-    for (String type : allowedTypes) {
-      if (type.equals(fileType[1])) {
-        found = true;
+    int lastDot = fileName.lastIndexOf('.');
+    if (lastDot <= 0 || lastDot == fileName.length() - 1) {
+      return false;
+    }
+    String extension = fileName.substring(lastDot + 1).toLowerCase(Locale.ROOT);
+    for (String type : ALLOWED_ATTACHMENT_TYPES) {
+      if (type.equals(extension)) {
+        return true;
       }
     }
-
-    return found;
+    return false;
   }
 
-  /**
-   * Show dev menu after shaking the phone.
-   */
-  private void showDevMenu() {
-    try {
-      getActivitySafe().runOnUiThread(
-        new Runnable() {
-          @Override
-          public void run() {
-            final ReactApplication application = (ReactApplication) getReactApplicationContext()
-              .getCurrentActivity()
-              .getApplication();
-            Handler mainHandler = new Handler(GleapsdkModule.this.getReactApplicationContext().getMainLooper());
-            Runnable myRunnable = new Runnable() {
-              @Override
-              public void run() {
-                try {
-                  application
-                    .getReactNativeHost()
-                    .getReactInstanceManager()
-                    .getDevSupportManager()
-                    .showDevOptionsDialog();
-                } catch (Exception e) {
-                  e.printStackTrace();
-                }
-              }
-            };
-            mainHandler.post(myRunnable);
-          }
-        });
-    } catch (NoUiThreadException e) {
-      System.err.println(e.getMessage());
+  private void clearPendingAgentToolExecutions(String errorMessage) {
+    for (String executionId : pendingAgentToolExecutions.keySet()) {
+      GleapAgentToolResultCallback callback = pendingAgentToolExecutions.remove(executionId);
+      if (callback != null) {
+        try {
+          callback.onResult(errorMessage);
+        } catch (Exception ignore) {
+        }
+      }
+    }
+  }
+
+  private void clearPendingUserJwtRequests() {
+    for (String requestId : pendingUserJwtRequests.keySet()) {
+      GleapUserJwtProvider.Callback callback = pendingUserJwtRequests.remove(requestId);
+      if (callback != null) {
+        try {
+          callback.onToken(null);
+        } catch (Exception ignore) {
+        }
+      }
+    }
+  }
+
+  private void cleanupOnInvalidate() {
+    invalidated = true;
+    userJwtHandler.removeCallbacksAndMessages(null);
+    finishPendingLogFlushes();
+    clearPendingUserJwtRequests();
+    clearPendingAgentToolExecutions("Tool execution failed: React Native bridge destroyed.");
+    if (activeModule == this) {
+      activeModule = null;
+      try {
+        Gleap gleap = Gleap.getInstance();
+        if (gleap != null) {
+          gleap.setGetActivityCallback(null);
+          gleap.setConfigLoadedCallback(null);
+          gleap.setInitializedCallback(null);
+          gleap.setWidgetOpenedCallback(null);
+          gleap.setWidgetClosedCallback(null);
+          gleap.setAiToolExecutedCallback(null);
+          gleap.setOutboundSentCallback(null);
+          gleap.setFeedbackSentCallback(null);
+          gleap.setFeedbackSendingFailedCallback(null);
+          gleap.setNotificationUnreadCountUpdatedCallback(null);
+          gleap.setBannerHeightChangedCallback(null);
+          gleap.registerCustomAction(null);
+          gleap.setFeedbackFlowStartedCallback(null);
+          gleap.setRegisterPushMessageGroupCallback(null);
+          gleap.setUnRegisterPushMessageGroupCallback(null);
+          gleap.setLogFlushHandler(null);
+          gleap.setUserJwtProvider(null);
+        }
+      } catch (Exception | LinkageError ignore) {
+      }
     }
   }
 
   @Override
   public void onCatalystInstanceDestroy() {
-    invalidated = true;
-    finishPendingLogFlushes();
+    cleanupOnInvalidate();
     super.onCatalystInstanceDestroy();
   }
 
   @Override
   public void invalidate() {
-    invalidated = true;
-    finishPendingLogFlushes();
+    cleanupOnInvalidate();
     super.invalidate();
   }
 
