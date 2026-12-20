@@ -5,6 +5,8 @@
  * first line of defense.
  */
 
+import { redactFormParams, redactUrlString } from './networkLogUrlRedactor';
+
 export const REDACTED_VALUE = '[REDACTED]';
 export const BINARY_BODY = '[binary body omitted]';
 export const STREAMING_BODY = '[streaming body omitted]';
@@ -16,12 +18,24 @@ export const DEFAULT_NETWORK_LOG_BLACKLIST: ReadonlyArray<string> = [
   'gleap.ai',
 ];
 
-// Credential headers are always masked (value replaced, key kept).
+// Credential and token headers are always masked (value replaced, key kept).
 const MASKED_HEADERS = [
   'authorization',
   'proxy-authorization',
   'cookie',
   'set-cookie',
+  'x-api-key',
+  'api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-csrf-token',
+  'x-xsrf-token',
+  'x-session-token',
+  'x-amz-security-token',
+  'api-token',
+  'gleap-hash',
+  'gleap-grant',
+  'x-file-session',
 ];
 
 export type NetworkLogHeaders = { [name: string]: string };
@@ -118,8 +132,9 @@ export function isNetworkLogUrlBlacklisted(
   if (typeof url !== 'string') {
     return false;
   }
+  const lowerUrl = url.toLowerCase();
   for (const entry of blacklist) {
-    if (entry && url.indexOf(entry) !== -1) {
+    if (entry && lowerUrl.indexOf(entry.toLowerCase()) !== -1) {
       return true;
     }
   }
@@ -264,9 +279,8 @@ function escapeRegExp(text: string): string {
 const TRUNCATION_MARKER = /\n… \[truncated, [^\]\n]*\]$/;
 
 // JSON that does not parse, usually because it was cut at the size limit:
-// mask the values of ignored keys in the text instead of handing the head
-// over as is. Object and array values are left alone; their inner keys are
-// matched on their own.
+// mask primitive values of ignored keys, and fail closed when an ignored key
+// holds an object or array value that cannot be safely excised as text.
 function maskJsonText(text: string, rules: NetworkLogRedactionRules): string {
   const keys = new Set<string>();
   rules.props.forEach((prop) => {
@@ -280,7 +294,19 @@ function maskJsonText(text: string, rules: NetworkLogRedactionRules): string {
   // Keep the truncation marker out of reach of a string value cut at the end.
   const marker = TRUNCATION_MARKER.exec(text);
   let body = marker ? text.slice(0, marker.index) : text;
+  let failedClosed = false;
   keys.forEach((key) => {
+    if (failedClosed) {
+      return;
+    }
+    const containerPattern = new RegExp(
+      '"' + escapeRegExp(key) + '"\\s*:\\s*[{\\[]',
+      'i'
+    );
+    if (containerPattern.test(body)) {
+      failedClosed = true;
+      return;
+    }
     const pattern = new RegExp(
       '"(' +
         escapeRegExp(key) +
@@ -289,33 +315,11 @@ function maskJsonText(text: string, rules: NetworkLogRedactionRules): string {
     );
     body = body.replace(pattern, '"$1"$2"' + REDACTED_VALUE + '"');
   });
+  if (failedClosed) {
+    return BODY_NOT_CAPTURED;
+  }
   const masked = marker ? body + marker[0] : body;
   return masked === text ? text : masked;
-}
-
-function decodeParamName(raw: string): string {
-  try {
-    return decodeURIComponent(raw.replace(/\+/g, ' '));
-  } catch (e) {
-    return raw;
-  }
-}
-
-// Removes `name=value` pairs whose (decoded) name is a prop. Returns null when
-// nothing was removed; the kept pairs are not re-encoded.
-function removeParams(query: string, props: Set<string>): string | null {
-  const kept: string[] = [];
-  let changed = false;
-  for (const part of query.split('&')) {
-    const separator = part.indexOf('=');
-    const rawName = separator === -1 ? part : part.slice(0, separator);
-    if (rawName && props.has(decodeParamName(rawName).toLowerCase())) {
-      changed = true;
-      continue;
-    }
-    kept.push(part);
-  }
-  return changed ? kept.join('&') : null;
 }
 
 function looksUrlEncoded(text: string): boolean {
@@ -326,24 +330,10 @@ export function redactNetworkLogUrl(
   url: string,
   rules: NetworkLogRedactionRules
 ): string {
-  if (rules.props.size === 0) {
-    return url;
-  }
-  const queryStart = url.indexOf('?');
-  if (queryStart === -1) {
-    return url;
-  }
-  const hashStart = url.indexOf('#', queryStart);
-  const query =
-    hashStart === -1
-      ? url.slice(queryStart + 1)
-      : url.slice(queryStart + 1, hashStart);
-  const fragment = hashStart === -1 ? '' : url.slice(hashStart);
-  const redacted = removeParams(query, rules.props);
-  if (redacted === null) {
-    return url;
-  }
-  return url.slice(0, queryStart) + (redacted ? '?' + redacted : '') + fragment;
+  return redactUrlString(url, {
+    props: rules.props,
+    redactedValue: REDACTED_VALUE,
+  });
 }
 
 /**
@@ -388,7 +378,7 @@ export function redactNetworkLogBody(
       type.indexOf('x-www-form-urlencoded') !== -1 ||
       (!type && looksUrlEncoded(text))
     ) {
-      const redacted = removeParams(text, rules.props);
+      const redacted = redactFormParams(text, rules.props);
       return redacted === null ? text : redacted;
     }
   } catch (e) {

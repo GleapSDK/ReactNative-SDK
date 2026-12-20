@@ -1,3 +1,4 @@
+import { capBodyText, stringifyCappedJson } from './networkLogBodyCap';
 import {
   BINARY_BODY,
   BODY_NOT_CAPTURED,
@@ -80,39 +81,8 @@ function isTextContentType(contentType: string): boolean {
   return includesAny(contentType, TEXT_CONTENT_TYPES);
 }
 
-function utf8Length(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      const next = text.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i++;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 function capBody(text: string): string {
-  if (text.length <= MAX_BODY_LENGTH) {
-    return text;
-  }
-  let end = MAX_BODY_LENGTH;
-  const last = text.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) {
-    end -= 1;
-  }
-  return text.slice(0, end) + '\n… [truncated, ' + utf8Length(text) + ' bytes]';
+  return capBodyText(text, MAX_BODY_LENGTH);
 }
 
 // NUL or replacement characters in the head: the body was not UTF-8 text.
@@ -405,7 +375,8 @@ function readXhrBody(xhr: any, contentType: string): string {
     if (typeof xhr._response === 'string') {
       return captureText(xhr._response, contentType);
     }
-    return captureText(JSON.stringify(xhr.response), contentType);
+    const serialized = stringifyCappedJson(xhr.response, MAX_BODY_LENGTH);
+    return serialized === null ? BODY_NOT_CAPTURED : serialized;
   }
   // blob, arraybuffer and document responses are not read.
   return BODY_NOT_CAPTURED;
@@ -491,6 +462,10 @@ class GleapNetworkIntercepter {
 
   setStopped(stopped: boolean) {
     this.stopped = !!stopped;
+    if (this.stopped && this.pushTimer !== null) {
+      clearTimeout(this.pushTimer);
+      this.pushTimer = null;
+    }
   }
 
   /** Local list from setNetworkLogPropsToIgnore; replaces the previous one. */
@@ -552,6 +527,9 @@ class GleapNetworkIntercepter {
 
   handleXhrOpen(xhr: any, method: unknown, url: unknown) {
     try {
+      if (this.stopped) {
+        return;
+      }
       let state = this.xhrStates.get(xhr);
       if (!state) {
         state = {
@@ -576,6 +554,9 @@ class GleapNetworkIntercepter {
 
   handleXhrHeader(xhr: any, name: unknown, value: unknown) {
     try {
+      if (this.stopped) {
+        return;
+      }
       const state = this.xhrStates.get(xhr);
       if (state && !state.skip) {
         addHeader(state.headers, name, value);
@@ -805,7 +786,7 @@ class GleapNetworkIntercepter {
 
   private setResponseBody(record: LogRecord, responseText: string) {
     try {
-      if (!record.entry.response || record.evicted) {
+      if (this.stopped || !record.entry.response || record.evicted) {
         return;
       }
       record.entry.response.responseText = responseText;
@@ -916,7 +897,7 @@ class GleapNetworkIntercepter {
 
   // Trailing push, at most one pending: bursts of requests become one push.
   private schedulePush() {
-    if (this.pushTimer !== null || !this.updatedCallback) {
+    if (this.stopped || this.pushTimer !== null || !this.updatedCallback) {
       return;
     }
     this.pushTimer = setTimeout(() => {
