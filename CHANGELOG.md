@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+- Network log redaction: match blacklist URLs case-insensitively, expand default masked credential/token headers (including `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-xsrf-token`, `x-session-token`, `x-amz-security-token`, `api-token`, `gleap-hash`, `gleap-grant`, `x-file-session`), strip URL userinfo (`user:pass@`), redact default sensitive query and fragment parameters, support bracketed parameter names (e.g. `user[password]`), and fail closed when truncated JSON bodies contain object or array values under ignored keys.
+- Network logger: skip XHR hooks while stopped, cancel pending push timers on stop, cap `xhr.response` JSON serialization before buffering, and stop calling `removeAllAttachments()` at module import time.
+- Android: emit `toolExecution` as a JSON string matching iOS and the JS listener, decode `addAttachment` with `android.util.Base64` (compatible with minSdk 21), validate canonical attachment paths inside `cacheDir` and case-insensitive final extensions, guard all event emits and clean up pending callbacks/handlers on bridge invalidation, run non-UI methods on `UiThreadUtil.runOnUiThread` instead of dropping when no activity is attached, add null/`JSONObject.NULL` guards, and remove dead code (`isSilentBugReport`, `showDevMenu`).
+- iOS: call through to the original `UIWindow -motionEnded:withEvent:` in the release shake swizzle so host Shake-to-Undo keeps working, synchronize listener state and pending agent-tool/JWT callbacks on the main queue with timeout/cap cleanup, break the `registerAgentTool:` retain cycle, remove block notification observer tokens on `invalidate`/`dealloc`, and guard `nil`/`NSNull` values across bridge methods and `addAttachment`.
+
 ## 19.12.0
 All Gleap SDKs now share one version number; this release follows 19.5.1.
 With the native SDKs 19.12.0 (no JavaScript changes needed):
