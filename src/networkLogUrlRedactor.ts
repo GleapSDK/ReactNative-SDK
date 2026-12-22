@@ -45,15 +45,15 @@ function isSensitive(name: string): boolean {
   return SENSITIVE_URL_PARAMS.indexOf(segments[segments.length - 1]) !== -1;
 }
 
+type ParamRules = { props: Set<string>; mask: string | null };
+
 /**
  * `a=1&b=2`: removes params named in props; with a mask, also replaces the
  * values of sensitive params. Returns null when nothing changed.
  */
-function redactParams(
-  params: string,
-  props: Set<string>,
-  mask: string | null
-): string | null {
+
+function redactParams(params: string, rules: ParamRules): string | null {
+  const { props, mask } = rules;
   let changed = false;
   const kept: string[] = [];
   for (const part of params.split('&')) {
@@ -83,17 +83,17 @@ export function redactFormParams(
   body: string,
   props: Set<string>
 ): string | null {
-  return redactParams(body, props, null);
+  return redactParams(body, { props, mask: null });
 }
 
 // Query (`?…`) or fragment (`#…`, `#a=1`, `#/route?a=1`) with its prefix.
-function redactUrlPart(part: string, props: Set<string>, mask: string): string {
-  const start = part.charAt(0) === '#' ? part.indexOf('?') + 1 || 1 : 1;
+function redactUrlPart(part: string, rules: ParamRules): string {
+  const start = part.indexOf('#') === 0 ? part.indexOf('?') + 1 || 1 : 1;
   const params = part.slice(start);
   if (params.indexOf('=') === -1) {
     return part;
   }
-  const redacted = redactParams(params, props, mask);
+  const redacted = redactParams(params, rules);
   if (redacted === null) {
     return part;
   }
@@ -125,11 +125,10 @@ export function redactUrlString(
     }
   }
 
+  const rules = { props: options.props, mask: options.redactedValue };
   return (
     base +
-    (query ? redactUrlPart(query, options.props, options.redactedValue) : '') +
-    (fragment
-      ? redactUrlPart(fragment, options.props, options.redactedValue)
-      : '')
+    (query ? redactUrlPart(query, rules) : '') +
+    (fragment ? redactUrlPart(fragment, rules) : '')
   );
 }

@@ -35,7 +35,8 @@ export function readStreamHead(
   if (!reader) {
     return null;
   }
-  const Decoder = (global as { TextDecoder?: Utf8Decoder }).TextDecoder;
+  const scope: { TextDecoder?: Utf8Decoder } = global;
+  const Decoder = scope.TextDecoder;
   if (typeof Decoder !== 'function') {
     // An unread clone would buffer everything the app reads.
     reader.cancel().catch(() => {});
