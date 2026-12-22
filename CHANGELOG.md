@@ -10,6 +10,7 @@
 - Android: `addAttachment` works on Android 7.1 and older and checks the file's last extension.
 - Android: calls that need no screen (identify, updateContact, tracking, silent crash reports and others) also work while no activity is attached.
 - Android and iOS: a JavaScript reload answers pending agent tool and token requests and removes the old listeners.
+- iOS: `startNetworkLogging` and `stopNetworkLogging` apply to the very next request.
 - iOS: in release builds the shake gesture is passed on to the app, so Shake to Undo keeps working.
 
 ## 19.12.0

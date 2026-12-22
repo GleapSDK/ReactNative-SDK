@@ -416,18 +416,16 @@ RCT_EXPORT_METHOD(attachNetworkLog:(NSArray *)networkLogs)
 
 // The native SDK logs every NSURLSession request (React Native's networking
 // included) while recording, so network logging on iOS is native only.
+// No hop to the main queue: the recorder is thread-safe, and a request the app
+// starts right after this call must already see the new state.
 RCT_EXPORT_METHOD(startNetworkRecording)
 {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [Gleap startNetworkRecording];
-    });
+    [Gleap startNetworkRecording];
 }
 
 RCT_EXPORT_METHOD(stopNetworkRecording)
 {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [Gleap stopNetworkRecording];
-    });
+    [Gleap stopNetworkRecording];
 }
 
 RCT_EXPORT_METHOD(setTags:(NSArray *)tags)
