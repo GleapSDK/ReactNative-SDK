@@ -1,3 +1,4 @@
+import { readStreamHead } from './networkLogStreamHead';
 import {
   BINARY_BODY,
   BODY_NOT_CAPTURED,
@@ -139,7 +140,7 @@ function readBlobAsText(blob: any): Promise<string> {
 function captureTextHead(
   text: unknown,
   contentType: string,
-  totalBytes: number
+  totalBytes: number | string
 ): string {
   const captured = captureText(text, contentType);
   if (
@@ -764,6 +765,20 @@ class GleapNetworkIntercepter {
     }
     try {
       const clone = response.clone();
+      const head = readStreamHead(clone.body, MAX_BODY_LENGTH);
+      if (head) {
+        head.then(
+          ({ text, complete }) =>
+            this.setResponseBody(
+              record,
+              complete
+                ? captureText(text, contentType)
+                : captureTextHead(text, contentType, 'over ' + MAX_BODY_LENGTH)
+            ),
+          () => this.setResponseBody(record, BODY_NOT_CAPTURED)
+        );
+        return;
+      }
       // React Native's fetch holds the downloaded body in a Blob: without a
       // Content-Length, read only its head instead of the whole body.
       if (
