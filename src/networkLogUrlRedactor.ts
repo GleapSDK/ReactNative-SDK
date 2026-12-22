@@ -1,8 +1,6 @@
-const SCHEME_AUTHORITY = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
-
-// Sensitive query and fragment parameter names masked by default when not
-// already removed by propsToIgnore.
-const DEFAULT_SENSITIVE_URL_PARAMS = new Set([
+// Masked in every URL query and fragment, also as the last part of a bracketed
+// name (`user[password]`). An empty value stays empty.
+const SENSITIVE_URL_PARAMS = [
   'token',
   'access_token',
   'id_token',
@@ -15,193 +13,123 @@ const DEFAULT_SENSITIVE_URL_PARAMS = new Set([
   'x-amz-security-token',
   'x-amz-signature',
   'sig',
-]);
-
-type ParamRedactionOptions = {
-  props: Set<string>;
-  maskSensitive: boolean;
-  redactedValue: string;
-};
+];
 
 function decodeParamName(raw: string): string {
   try {
-    return decodeURIComponent(raw.replace(/\+/g, ' '));
+    return decodeURIComponent(raw.replace(/\+/g, ' ')).toLowerCase();
   } catch (e) {
-    return raw;
+    return raw.toLowerCase();
   }
 }
 
-function parseBracketSegments(name: string): string[] {
-  if (name.indexOf('[') === -1) {
-    return [];
-  }
-  const segments: string[] = [];
-  for (const part of name.split(/[[\]]+/)) {
-    if (part.length > 0) {
-      segments.push(part);
-    }
-  }
-  return segments;
+// `user[password]` → ['user', 'password']; a plain name → [name].
+function nameSegments(name: string): string[] {
+  return name.split(/[[\]]+/).filter((segment) => segment.length > 0);
 }
 
-function matchesIgnoredProp(decodedLower: string, props: Set<string>): boolean {
-  if (props.has(decodedLower)) {
+function isIgnored(name: string, props: Set<string>): boolean {
+  if (props.has(name)) {
     return true;
   }
-  const segments = parseBracketSegments(decodedLower);
-  if (segments.length === 0) {
-    return false;
-  }
-  if (props.has(segments.join('.'))) {
-    return true;
-  }
-  return segments.some((segment) => props.has(segment));
+  const segments = nameSegments(name);
+  return (
+    segments.length > 1 &&
+    (props.has(segments.join('.')) ||
+      segments.some((segment) => props.has(segment)))
+  );
 }
 
-function matchesDefaultSensitiveParam(decodedLower: string): boolean {
-  if (DEFAULT_SENSITIVE_URL_PARAMS.has(decodedLower)) {
-    return true;
-  }
-  const segments = parseBracketSegments(decodedLower);
-  if (segments.length === 0) {
-    return false;
-  }
-  const leaf = segments[segments.length - 1];
-  return leaf !== undefined && DEFAULT_SENSITIVE_URL_PARAMS.has(leaf);
+function isSensitive(name: string): boolean {
+  const segments = nameSegments(name);
+  return SENSITIVE_URL_PARAMS.indexOf(segments[segments.length - 1]) !== -1;
 }
 
-function redactParamList(
-  query: string,
-  options: ParamRedactionOptions
+/**
+ * `a=1&b=2`: removes params named in props; with a mask, also replaces the
+ * values of sensitive params. Returns null when nothing changed.
+ */
+function redactParams(
+  params: string,
+  props: Set<string>,
+  mask: string | null
 ): string | null {
-  const kept: string[] = [];
   let changed = false;
-  for (const part of query.split('&')) {
+  const kept: string[] = [];
+  for (const part of params.split('&')) {
     const separator = part.indexOf('=');
     const rawName = separator === -1 ? part : part.slice(0, separator);
-    if (rawName) {
-      const decoded = decodeParamName(rawName).toLowerCase();
-      if (matchesIgnoredProp(decoded, options.props)) {
-        changed = true;
-        continue;
-      }
-      if (
-        options.maskSensitive &&
-        separator !== -1 &&
-        matchesDefaultSensitiveParam(decoded)
-      ) {
-        kept.push(rawName + '=' + options.redactedValue);
-        changed = true;
-        continue;
-      }
+    const name = rawName ? decodeParamName(rawName) : '';
+    if (name && isIgnored(name, props)) {
+      changed = true;
+    } else if (
+      mask !== null &&
+      name &&
+      separator !== -1 &&
+      separator < part.length - 1 &&
+      isSensitive(name)
+    ) {
+      kept.push(rawName + '=' + mask);
+      changed = true;
+    } else {
+      kept.push(part);
     }
-    kept.push(part);
   }
   return changed ? kept.join('&') : null;
 }
 
-const AUTHORITY_DELIMITER = /[/?#]/;
+/** Form bodies (`application/x-www-form-urlencoded`): removes ignored params. */
+export function redactFormParams(
+  body: string,
+  props: Set<string>
+): string | null {
+  return redactParams(body, props, null);
+}
 
-function findAuthorityStart(url: string): number {
-  const schemeMatch = SCHEME_AUTHORITY.exec(url);
-  if (schemeMatch) {
-    return schemeMatch[0].length;
+// Query (`?…`) or fragment (`#…`, `#a=1`, `#/route?a=1`) with its prefix.
+function redactUrlPart(part: string, props: Set<string>, mask: string): string {
+  const start = part.charAt(0) === '#' ? part.indexOf('?') + 1 || 1 : 1;
+  const params = part.slice(start);
+  if (params.indexOf('=') === -1) {
+    return part;
   }
-  if (url.startsWith('//')) {
-    return 2;
+  const redacted = redactParams(params, props, mask);
+  if (redacted === null) {
+    return part;
   }
-  return -1;
+  return redacted || start > 1 ? part.slice(0, start) + redacted : '';
 }
 
 /**
- * Replaces credentials in the URL authority (`https://user:pass@host`) with
- * `***`, leaving `@` in the path, query or fragment untouched.
+ * Masks credentials in a URL: userinfo becomes `***@`, sensitive query and
+ * fragment params are masked, params named in props are removed.
  */
-export function stripUrlUserinfo(url: string): string {
-  const authorityStart = findAuthorityStart(url);
-  if (authorityStart === -1) {
-    return url;
-  }
-  const rest = url.slice(authorityStart);
-  const delimiterMatch = AUTHORITY_DELIMITER.exec(rest);
-  const authority = delimiterMatch ? rest.slice(0, delimiterMatch.index) : rest;
-  const atIndex = authority.lastIndexOf('@');
-  if (atIndex === -1) {
-    return url;
-  }
-  return (
-    url.slice(0, authorityStart) + '***' + url.slice(authorityStart + atIndex)
-  );
-}
-
-function redactFragment(
-  fragment: string,
-  options: { props: Set<string>; redactedValue: string }
-): string {
-  const body = fragment.slice(1);
-  const queryStart = body.indexOf('?');
-  if (queryStart !== -1) {
-    const redacted = redactParamList(body.slice(queryStart + 1), {
-      props: options.props,
-      maskSensitive: true,
-      redactedValue: options.redactedValue,
-    });
-    if (redacted === null) {
-      return fragment;
-    }
-    return '#' + body.slice(0, queryStart) + (redacted ? '?' + redacted : '');
-  }
-  if (body.indexOf('=') === -1) {
-    return fragment;
-  }
-  const redacted = redactParamList(body, {
-    props: options.props,
-    maskSensitive: true,
-    redactedValue: options.redactedValue,
-  });
-  if (redacted === null) {
-    return fragment;
-  }
-  return redacted ? '#' + redacted : '';
-}
-
-export function redactFormParams(
-  query: string,
-  props: Set<string>
-): string | null {
-  return redactParamList(query, {
-    props,
-    maskSensitive: false,
-    redactedValue: '',
-  });
-}
-
 export function redactUrlString(
   url: string,
   options: { props: Set<string>; redactedValue: string }
 ): string {
-  const cleaned = stripUrlUserinfo(url);
-  const hashStart = cleaned.indexOf('#');
-  const beforeHash = hashStart === -1 ? cleaned : cleaned.slice(0, hashStart);
-  const rawFragment = hashStart === -1 ? '' : cleaned.slice(hashStart);
-
+  const hashStart = url.indexOf('#');
+  const fragment = hashStart === -1 ? '' : url.slice(hashStart);
+  const beforeHash = hashStart === -1 ? url : url.slice(0, hashStart);
   const queryStart = beforeHash.indexOf('?');
-  const base = queryStart === -1 ? beforeHash : beforeHash.slice(0, queryStart);
-  let queryOut = '';
-  if (queryStart !== -1) {
-    const rawQuery = beforeHash.slice(queryStart + 1);
-    const redacted = redactParamList(rawQuery, {
-      props: options.props,
-      maskSensitive: true,
-      redactedValue: options.redactedValue,
-    });
-    if (redacted === null) {
-      queryOut = '?' + rawQuery;
-    } else if (redacted) {
-      queryOut = '?' + redacted;
+  const query = queryStart === -1 ? '' : beforeHash.slice(queryStart);
+  let base = queryStart === -1 ? beforeHash : beforeHash.slice(0, queryStart);
+
+  // Userinfo: the last `@` between `scheme://` (or `//`) and the path.
+  const authority = /^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/([^/]*)/.exec(base);
+  if (authority) {
+    const at = authority[1].lastIndexOf('@');
+    if (at !== -1) {
+      const hostStart = authority[0].length - authority[1].length;
+      base = base.slice(0, hostStart) + '***' + base.slice(hostStart + at);
     }
   }
 
-  const fragmentOut = rawFragment ? redactFragment(rawFragment, options) : '';
-  return base + queryOut + fragmentOut;
+  return (
+    base +
+    (query ? redactUrlPart(query, options.props, options.redactedValue) : '') +
+    (fragment
+      ? redactUrlPart(fragment, options.props, options.redactedValue)
+      : '')
+  );
 }
