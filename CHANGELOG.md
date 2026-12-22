@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+- Network logs: blacklist entries match regardless of case.
+- Network logs: more credential headers are always masked: `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-xsrf-token`, `x-session-token`, `x-amz-security-token`, `api-token`, `gleap-hash`, `gleap-grant`, `x-file-session`.
+- Network logs: URLs lose their `user:password@` part, and `token`, `access_token`, `id_token`, `refresh_token`, `api_key`, `apikey`, `password`, `secret`, `jwt`, `x-amz-security-token`, `x-amz-signature` and `sig` are masked in the query and fragment, also in bracketed names like `user[password]`.
+- Network logs: a body cut at the size limit is left out when an ignored key in it holds an object or array.
+- Network logs (Android): with Expo's fetch, only the first 150 KB of a response body are read for the log instead of the whole body.
+- Android: `toolExecution` events reach your listener.
+- Android: `addAttachment` works on Android 7.1 and older and checks the file's last extension.
+- Android: calls that need no screen (identify, updateContact, tracking, silent crash reports and others) also work while no activity is attached.
+- Android and iOS: a JavaScript reload answers pending agent tool and token requests and removes the old listeners.
+- iOS: `startNetworkLogging` and `stopNetworkLogging` apply to the very next request.
+- iOS: in release builds the plugin no longer replaces the window's shake handling (the native SDK sees the shake itself), so Shake to Undo keeps working.
+
 ## 19.12.0
 All Gleap SDKs now share one version number; this release follows 19.5.1.
 With the native SDKs 19.12.0 (no JavaScript changes needed):

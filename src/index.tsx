@@ -40,14 +40,14 @@ type GleapSdkType = {
     description: string,
     severity: 'LOW' | 'MEDIUM' | 'HIGH',
     excludeData: {
-      customData?: Boolean;
-      metaData?: Boolean;
-      attachments?: Boolean;
-      consoleLog?: Boolean;
-      networkLogs?: Boolean;
-      customEventLog?: Boolean;
-      screenshot?: Boolean;
-      replays?: Boolean;
+      customData?: boolean;
+      metaData?: boolean;
+      attachments?: boolean;
+      consoleLog?: boolean;
+      networkLogs?: boolean;
+      customEventLog?: boolean;
+      screenshot?: boolean;
+      replays?: boolean;
     }
   ): void;
   openConversations(showBackButton: boolean): void;
@@ -262,8 +262,8 @@ type GleapSdkType = {
   enableDebugConsoleLog(): void;
   disableConsoleLog(): void;
   setTags(tags: string[]): void;
-  trackPage(pageName: String): void;
-  showSurvey(surveyId: String, format: 'survey' | 'survey_full'): void;
+  trackPage(pageName: string): void;
+  showSurvey(surveyId: string, format: 'survey' | 'survey_full'): void;
   log(message: string): void;
   logWithLogLevel(
     message: string,

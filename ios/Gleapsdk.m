@@ -2,24 +2,84 @@
 
 #import <React/RCTEventDispatcher.h>
 #import <React/RCTLog.h>
-#import <React/RCTUtils.h>
 
 static NSString *const RCTShowDevMenuNotification = @"RCTShowDevMenuNotification";
 
-#if !RCT_DEV
+static const NSUInteger kGleapAgentToolPendingMax = 32;
+static const NSUInteger kGleapUserJwtPendingMax = 16;
+static const NSTimeInterval kGleapUserJwtTimeoutSeconds = 15.0;
 
-@implementation UIWindow (RNShakeEvent)
-
-- (void)handleShakeEvent:(__unused UIEventSubtype)motion withEvent:(UIEvent *)event
-{
-    if (event.subtype == UIEventSubtypeMotionShake) {
-        [[NSNotificationCenter defaultCenter] postNotificationName: RCTShowDevMenuNotification object:nil];
+static void GleapRunOnMainQueue(dispatch_block_t block) {
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
     }
 }
 
-@end
+static NSString * _Nullable GleapStringValue(NSDictionary *dict, NSString *key) {
+    id value = [dict objectForKey:key];
+    if ([value isKindOfClass:[NSString class]]) {
+        return (NSString *)value;
+    }
+    return nil;
+}
 
-#endif
+static NSNumber * _Nullable GleapNumberValue(NSDictionary *dict, NSString *key) {
+    id value = [dict objectForKey:key];
+    if ([value isKindOfClass:[NSNumber class]]) {
+        return (NSNumber *)value;
+    }
+    return nil;
+}
+
+static GleapUserProperty *GleapBuildUserProperty(NSDictionary * _Nullable userProperties) {
+    GleapUserProperty *userProperty = [[GleapUserProperty alloc] init];
+    if (![userProperties isKindOfClass:[NSDictionary class]]) {
+        return userProperty;
+    }
+    NSString *name = GleapStringValue(userProperties, @"name");
+    if (name != nil) {
+        userProperty.name = name;
+    }
+    NSString *email = GleapStringValue(userProperties, @"email");
+    if (email != nil) {
+        userProperty.email = email;
+    }
+    NSString *phone = GleapStringValue(userProperties, @"phone");
+    if (phone != nil) {
+        userProperty.phone = phone;
+    }
+    NSNumber *value = GleapNumberValue(userProperties, @"value");
+    if (value != nil) {
+        userProperty.value = value;
+    }
+    NSNumber *sla = GleapNumberValue(userProperties, @"sla");
+    if (sla != nil) {
+        userProperty.sla = sla;
+    }
+    NSString *plan = GleapStringValue(userProperties, @"plan");
+    if (plan != nil) {
+        userProperty.plan = plan;
+    }
+    NSString *companyName = GleapStringValue(userProperties, @"companyName");
+    if (companyName != nil) {
+        userProperty.companyName = companyName;
+    }
+    NSString *companyId = GleapStringValue(userProperties, @"companyId");
+    if (companyId != nil) {
+        userProperty.companyId = companyId;
+    }
+    NSString *avatar = GleapStringValue(userProperties, @"avatar");
+    if (avatar != nil) {
+        userProperty.avatar = avatar;
+    }
+    id customData = [userProperties objectForKey:@"customData"];
+    if ([customData isKindOfClass:[NSDictionary class]]) {
+        userProperty.customData = (NSDictionary *)customData;
+    }
+    return userProperty;
+}
 
 // The Project ID (formerly the SDK key). Native iOS SDK 19.5.0+ has initializeWithProjectId:
 // (initializeWithToken: is deprecated there); 19.4.0 only has initializeWithToken:, which takes the
@@ -44,9 +104,54 @@ static void GleapInitializeWithProjectId(NSString *projectId) {
     NSMutableDictionary<NSString *, GleapAgentToolCompletion> *_pendingAgentToolExecutions;
     // setUserJwtProvider: the native SDK's token requests waiting for the JS provider.
     NSMutableDictionary<NSString *, void (^)(NSString * _Nullable)> *_pendingUserJwtRequests;
+    id<NSObject> _shakeObserver;
+    id<NSObject> _screenshotObserver;
 }
 
 RCT_EXPORT_MODULE()
+
+- (void)failPendingAgentToolExecutionsWithMessage:(NSString *)message {
+    if (_pendingAgentToolExecutions == nil || _pendingAgentToolExecutions.count == 0) {
+        return;
+    }
+    NSArray<GleapAgentToolCompletion> *callbacks = [_pendingAgentToolExecutions allValues];
+    [_pendingAgentToolExecutions removeAllObjects];
+    for (GleapAgentToolCompletion completion in callbacks) {
+        completion(message);
+    }
+}
+
+- (void)clearPendingUserJwtRequests {
+    if (_pendingUserJwtRequests == nil || _pendingUserJwtRequests.count == 0) {
+        return;
+    }
+    NSArray<void (^)(NSString * _Nullable)> *callbacks = [_pendingUserJwtRequests allValues];
+    [_pendingUserJwtRequests removeAllObjects];
+    for (void (^completion)(NSString * _Nullable) in callbacks) {
+        completion(nil);
+    }
+}
+
+- (void)removeNotificationObservers {
+    if (_shakeObserver != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_shakeObserver];
+        _shakeObserver = nil;
+    }
+    if (_screenshotObserver != nil) {
+        [[NSNotificationCenter defaultCenter] removeObserver:_screenshotObserver];
+        _screenshotObserver = nil;
+    }
+}
+
+- (void)invalidate {
+    [super invalidate];
+    GleapRunOnMainQueue(^{
+        self->_hasListeners = NO;
+        [self removeNotificationObservers];
+        [self failPendingAgentToolExecutionsWithMessage:@"Tool execution failed: React Native bridge invalidated."];
+        [self clearPendingUserJwtRequests];
+    });
+}
 
 - (void)initSDK {
     Gleap.sharedInstance.delegate = self;
@@ -67,147 +172,176 @@ RCT_EXPORT_METHOD(initialize:(NSString *)projectId)
 }
 
 - (void)configLoaded:(NSDictionary *)config {
-    // Gleap delivers configLoaded again when the JS context reloads (dev reload, OTA update)
-    // and initializes again. Register the shake and screenshot hooks once per process: the
-    // window method swap would flip back on every second call and each observer would fire
-    // once per reload. The hooks don't depend on this module instance.
-    static dispatch_once_t gleapActivationHooksOnce;
-    dispatch_once(&gleapActivationHooksOnce, ^{
-        // Hook up shake gesture recognizer.
-        [[NSNotificationCenter defaultCenter] addObserverForName: RCTShowDevMenuNotification
-                                                          object: nil
-                                                           queue: nil
-                                                      usingBlock: ^(NSNotification *note) {
-            if ([Gleap isActivationMethodActive: SHAKE]) {
-                [Gleap open];
-            }
-        }];
+    GleapRunOnMainQueue(^{
+        // Register block observers once per module instance and keep their tokens for cleanup. In dev builds React
+        // Native's dev menu takes over the window's shake and posts this notification; in release builds the
+        // native SDK sees the shake itself.
+        if (self->_shakeObserver == nil) {
+            self->_shakeObserver = [[NSNotificationCenter defaultCenter] addObserverForName:RCTShowDevMenuNotification
+                                                                                     object:nil
+                                                                                      queue:[NSOperationQueue mainQueue]
+                                                                                 usingBlock:^(__unused NSNotification *note) {
+                if ([Gleap isActivationMethodActive:SHAKE]) {
+                    [Gleap open];
+                }
+            }];
+        }
 
-        #if !RCT_DEV
-            RCTSwapInstanceMethods([UIWindow class], @selector(motionEnded:withEvent:), @selector(handleShakeEvent:withEvent:));
-        #endif
+        if (self->_screenshotObserver == nil) {
+            self->_screenshotObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationUserDidTakeScreenshotNotification
+                                                                                          object:nil
+                                                                                           queue:[NSOperationQueue mainQueue]
+                                                                                      usingBlock:^(__unused NSNotification *note) {
+                if ([Gleap isActivationMethodActive:SCREENSHOT]) {
+                    [Gleap open];
+                }
+            }];
+        }
 
-        // Add screenshot gesture recognizer
-        [[NSNotificationCenter defaultCenter] addObserverForName: UIApplicationUserDidTakeScreenshotNotification
-                                                          object: nil
-                                                           queue: [NSOperationQueue mainQueue]
-                                                      usingBlock: ^(NSNotification *note) {
-            if ([Gleap isActivationMethodActive: SCREENSHOT]) {
-                [Gleap open];
+        if ([config isKindOfClass:[NSDictionary class]] && [Gleap getActivationMethods].count == 0) {
+            NSMutableArray *activationMethods = [[NSMutableArray alloc] init];
+            id shakeVal = [config objectForKey:@"activationMethodShake"];
+            if ([shakeVal respondsToSelector:@selector(boolValue)] && [shakeVal boolValue]) {
+                [activationMethods addObject:@(SHAKE)];
             }
-        }];
+            id screenshotVal = [config objectForKey:@"activationMethodScreenshotGesture"];
+            if ([screenshotVal respondsToSelector:@selector(boolValue)] && [screenshotVal boolValue]) {
+                [activationMethods addObject:@(SCREENSHOT)];
+            }
+
+            [Gleap setActivationMethods:activationMethods];
+        }
+
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"configLoaded" body:config ?: @{}];
+        }
     });
-
-    if ([Gleap getActivationMethods].count == 0) {
-        NSMutableArray *activationMethods = [[NSMutableArray alloc] init];
-        if ([config objectForKey: @"activationMethodShake"] != nil && [[config objectForKey: @"activationMethodShake"] boolValue] == YES) {
-            [activationMethods addObject: @(SHAKE)];
-        }
-        if ([config objectForKey: @"activationMethodScreenshotGesture"] != nil && [[config objectForKey: @"activationMethodScreenshotGesture"] boolValue] == YES) {
-            [activationMethods addObject: @(SCREENSHOT)];
-        }
-        
-        [Gleap setActivationMethods: activationMethods];
-    }
-    
-    if (_hasListeners) {
-        [self sendEventWithName:@"configLoaded" body: config];
-    }
 }
 
 - (void)initialized {
-    if (_hasListeners) {
-        [self sendEventWithName:@"initialized" body: @{}];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"initialized" body:@{}];
+        }
+    });
 }
 
 - (void)notificationCountUpdated:(int)count {
-    if (_hasListeners) {
-        [self sendEventWithName:@"notificationCountUpdated" body: @(count)];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"notificationCountUpdated" body:@(count)];
+        }
+    });
 }
 
 - (void)bannerHeightChanged:(CGFloat)height {
-    if (_hasListeners) {
-        [self sendEventWithName:@"bannerHeightChanged" body: @(height)];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"bannerHeightChanged" body:@(height)];
+        }
+    });
 }
 
 // GleapDelegate declares feedbackSendingFailed: with the error data; the SDK never calls a
 // variant without it.
 - (void)feedbackSendingFailed:(NSDictionary *)data {
-    if (_hasListeners) {
-        [self sendEventWithName:@"feedbackSendingFailed" body:data ?: @{}];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"feedbackSendingFailed" body:data ?: @{}];
+        }
+    });
 }
 
 - (void)widgetOpened {
-    if (_hasListeners) {
-        [self sendEventWithName:@"widgetOpened" body:@{}];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"widgetOpened" body:@{}];
+        }
+    });
 }
 
 - (void)widgetClosed {
-    if (_hasListeners) {
-        [self sendEventWithName:@"widgetClosed" body:@{}];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"widgetClosed" body:@{}];
+        }
+    });
 }
 
 - (void)registerPushMessageGroup:(NSString *)pushMessageGroup {
-    if (_hasListeners) {
-        [self sendEventWithName:@"registerPushMessageGroup" body: pushMessageGroup];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"registerPushMessageGroup" body:pushMessageGroup ?: @""];
+        }
+    });
 }
 
 - (void)unregisterPushMessageGroup:(NSString *)pushMessageGroup {
-    if (_hasListeners) {
-        [self sendEventWithName:@"unregisterPushMessageGroup" body: pushMessageGroup];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"unregisterPushMessageGroup" body:pushMessageGroup ?: @""];
+        }
+    });
 }
 
 - (void)onToolExecution:(NSDictionary *)toolExecution {
-    if (_hasListeners) {
-        [self sendEventWithName:@"toolExecution" body: toolExecution];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"toolExecution" body:toolExecution ?: @{}];
+        }
+    });
 }
 
 - (void)feedbackSent:(NSDictionary *)data {
-    if (_hasListeners) {
-        [self sendEventWithName:@"feedbackSent" body: data];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"feedbackSent" body:data ?: @{}];
+        }
+    });
 }
 
 - (void)outboundSent:(NSDictionary *)data {
-    if (_hasListeners) {
-        [self sendEventWithName:@"outboundSent" body: data];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"outboundSent" body:data ?: @{}];
+        }
+    });
 }
 
 - (void)customActionCalled:(NSString *)customAction withShareToken:(NSString *)shareToken {
-    if (!_hasListeners) { return; }
-
-    [self sendEventWithName:@"customActionTriggered"
-        body:@{
-            @"name":       customAction ?: @"",
-            @"shareToken": shareToken   ?: @""
+    GleapRunOnMainQueue(^{
+        if (!self->_hasListeners) {
+            return;
         }
-    ];
+        [self sendEventWithName:@"customActionTriggered"
+            body:@{
+                @"name":       [customAction isKindOfClass:[NSString class]] ? customAction : @"",
+                @"shareToken": [shareToken isKindOfClass:[NSString class]] ? shareToken : @""
+            }
+        ];
+    });
 }
 
 - (void)feedbackFlowStarted:(NSDictionary *)feedbackAction {
-    if (_hasListeners) {
-        [self sendEventWithName:@"feedbackFlowStarted" body: feedbackAction];
-    }
+    GleapRunOnMainQueue(^{
+        if (self->_hasListeners) {
+            [self sendEventWithName:@"feedbackFlowStarted" body:feedbackAction ?: @{}];
+        }
+    });
 }
 
 - (void)startObserving
 {
-  _hasListeners = YES;
+    GleapRunOnMainQueue(^{
+        self->_hasListeners = YES;
+    });
 }
 
 - (void)stopObserving
 {
-  _hasListeners = NO;
+    GleapRunOnMainQueue(^{
+        self->_hasListeners = NO;
+    });
 }
 
 - (NSArray<NSString *> *)supportedEvents {
@@ -218,11 +352,12 @@ RCT_EXPORT_METHOD(sendSilentCrashReport:(NSString *)description andSeverity:(NSS
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         GleapBugSeverity prio = MEDIUM;
-        if ([severity isEqualToString: @"LOW"]) {
-            prio = LOW;
-        }
-        if ([severity isEqualToString: @"HIGH"]) {
-            prio = HIGH;
+        if ([severity isKindOfClass:[NSString class]]) {
+            if ([severity isEqualToString:@"LOW"]) {
+                prio = LOW;
+            } else if ([severity isEqualToString:@"HIGH"]) {
+                prio = HIGH;
+            }
         }
         
         [Gleap sendSilentCrashReportWith: description andSeverity: prio andDataExclusion: nil andCompletion:^(bool success) {}];
@@ -233,38 +368,40 @@ RCT_EXPORT_METHOD(sendSilentCrashReportWithExcludeData:(NSString *)description a
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         GleapBugSeverity prio = MEDIUM;
-        if ([severity isEqualToString: @"LOW"]) {
-            prio = LOW;
+        if ([severity isKindOfClass:[NSString class]]) {
+            if ([severity isEqualToString:@"LOW"]) {
+                prio = LOW;
+            } else if ([severity isEqualToString:@"HIGH"]) {
+                prio = HIGH;
+            }
         }
-        if ([severity isEqualToString: @"HIGH"]) {
-            prio = HIGH;
-        }
-        
-        [Gleap sendSilentCrashReportWith: description andSeverity: prio andDataExclusion: excludeData andCompletion:^(bool success) {}];
+        NSDictionary *safeExcludeData = [excludeData isKindOfClass:[NSDictionary class]] ? excludeData : nil;
+        [Gleap sendSilentCrashReportWith: description andSeverity: prio andDataExclusion: safeExcludeData andCompletion:^(bool success) {}];
     });
 }
 
 RCT_EXPORT_METHOD(attachNetworkLog:(NSArray *)networkLogs)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (![networkLogs isKindOfClass:[NSArray class]]) {
+            return;
+        }
         [Gleap attachExternalData: @{ @"networkLogs": networkLogs }];
     });
 }
 
 // The native SDK logs every NSURLSession request (React Native's networking
 // included) while recording, so network logging on iOS is native only.
+// No hop to the main queue: the recorder is thread-safe, and a request the app
+// starts right after this call must already see the new state.
 RCT_EXPORT_METHOD(startNetworkRecording)
 {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [Gleap startNetworkRecording];
-    });
+    [Gleap startNetworkRecording];
 }
 
 RCT_EXPORT_METHOD(stopNetworkRecording)
 {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [Gleap stopNetworkRecording];
-    });
+    [Gleap stopNetworkRecording];
 }
 
 RCT_EXPORT_METHOD(setTags:(NSArray *)tags)
@@ -299,12 +436,16 @@ RCT_EXPORT_METHOD(setActivationMethods:(NSArray *)activationMethods)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         NSMutableArray *internalActivationMethods = [[NSMutableArray alloc] init];
-        for (int i = 0; i < activationMethods.count; i++) {
-            if ([[activationMethods objectAtIndex: i] isEqualToString: @"SHAKE"]) {
-                [internalActivationMethods addObject: @(SHAKE)];
-            }
-            if ([[activationMethods objectAtIndex: i] isEqualToString: @"SCREENSHOT"]) {
-                [internalActivationMethods addObject: @(SCREENSHOT)];
+        if ([activationMethods isKindOfClass:[NSArray class]]) {
+            for (id item in activationMethods) {
+                if (![item isKindOfClass:[NSString class]]) {
+                    continue;
+                }
+                if ([item caseInsensitiveCompare:@"SHAKE"] == NSOrderedSame) {
+                    [internalActivationMethods addObject:@(SHAKE)];
+                } else if ([item caseInsensitiveCompare:@"SCREENSHOT"] == NSOrderedSame) {
+                    [internalActivationMethods addObject:@(SCREENSHOT)];
+                }
             }
         }
         
@@ -364,11 +505,14 @@ RCT_EXPORT_METHOD(startClassicForm:(NSString *)formId andShowBackButton:(BOOL)sh
 RCT_EXPORT_METHOD(showSurvey:(NSString *)surveyId andFormat:(NSString *)format)
 {
     GleapSurveyFormat surveyFormat = SURVEY;
-    if (format != nil && [format isEqualToString: @"survey_full"]) {
+    if ([format isKindOfClass:[NSString class]] && [format isEqualToString:@"survey_full"]) {
         surveyFormat = SURVEY_FULL;
     }
     
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (![surveyId isKindOfClass:[NSString class]]) {
+            return;
+        }
         [Gleap showSurvey: surveyId andFormat: surveyFormat];
     });
 }
@@ -376,14 +520,18 @@ RCT_EXPORT_METHOD(showSurvey:(NSString *)surveyId andFormat:(NSString *)format)
 RCT_EXPORT_METHOD(logWithLogLevel:(NSString *)message andLogLevel:(NSString *)logLevel)
 {
     GleapLogLevel logLevelType = INFO;
-    if (logLevel != nil && [logLevel isEqualToString: @"WARNING"]) {
-        logLevelType = WARNING;
-    }
-    if (logLevel != nil && [logLevel isEqualToString: @"ERROR"]) {
-        logLevelType = ERROR;
+    if ([logLevel isKindOfClass:[NSString class]]) {
+        if ([logLevel isEqualToString:@"WARNING"]) {
+            logLevelType = WARNING;
+        } else if ([logLevel isEqualToString:@"ERROR"]) {
+            logLevelType = ERROR;
+        }
     }
     
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (![message isKindOfClass:[NSString class]]) {
+            return;
+        }
         [Gleap log: message withLogLevel: logLevelType];
     });
 }
@@ -591,7 +739,7 @@ RCT_EXPORT_METHOD(isUserIdentified:(RCTPromiseResolveBlock)resolve rejecter:(RCT
 RCT_EXPORT_METHOD(openProtectedFileFromUrl:(NSString *)url resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSURL *protectedFileUrl = url != nil ? [NSURL URLWithString: url] : nil;
+        NSURL *protectedFileUrl = [url isKindOfClass:[NSString class]] ? [NSURL URLWithString: url] : nil;
         if (protectedFileUrl == nil) {
             resolve(@(NO));
             return;
@@ -603,114 +751,28 @@ RCT_EXPORT_METHOD(openProtectedFileFromUrl:(NSString *)url resolver:(RCTPromiseR
 RCT_EXPORT_METHOD(updateContact: (NSDictionary *)userProperties)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        GleapUserProperty *userProperty = [[GleapUserProperty alloc] init];
-        if (userProperties != nil && [userProperties objectForKey: @"name"] != nil) {
-            userProperty.name = [userProperties objectForKey: @"name"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"email"] != nil) {
-            userProperty.email = [userProperties objectForKey: @"email"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"phone"] != nil) {
-            userProperty.phone = [userProperties objectForKey: @"phone"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"value"] != nil) {
-            userProperty.value = [userProperties objectForKey: @"value"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"sla"] != nil) {
-            userProperty.sla = [userProperties objectForKey: @"sla"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"plan"] != nil) {
-            userProperty.plan = [userProperties objectForKey: @"plan"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"companyName"] != nil) {
-            userProperty.companyName = [userProperties objectForKey: @"companyName"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"companyId"] != nil) {
-            userProperty.companyId = [userProperties objectForKey: @"companyId"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"avatar"] != nil) {
-            userProperty.avatar = [userProperties objectForKey: @"avatar"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"customData"] != nil) {
-            userProperty.customData = [userProperties objectForKey: @"customData"];
-        }
-        [Gleap updateContact: userProperty];
+        [Gleap updateContact: GleapBuildUserProperty(userProperties)];
     });
 }
 
 RCT_EXPORT_METHOD(identifyWithUserHash:(NSString *)userId withUserProperties: (NSDictionary *)userProperties andUserHash:(NSString *)userHash)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        GleapUserProperty *userProperty = [[GleapUserProperty alloc] init];
-        if (userProperties != nil && [userProperties objectForKey: @"name"] != nil) {
-            userProperty.name = [userProperties objectForKey: @"name"];
+        if (![userId isKindOfClass:[NSString class]]) {
+            return;
         }
-        if (userProperties != nil && [userProperties objectForKey: @"email"] != nil) {
-            userProperty.email = [userProperties objectForKey: @"email"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"phone"] != nil) {
-            userProperty.phone = [userProperties objectForKey: @"phone"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"value"] != nil) {
-            userProperty.value = [userProperties objectForKey: @"value"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"plan"] != nil) {
-            userProperty.plan = [userProperties objectForKey: @"plan"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"sla"] != nil) {
-            userProperty.sla = [userProperties objectForKey: @"sla"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"companyName"] != nil) {
-            userProperty.companyName = [userProperties objectForKey: @"companyName"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"companyId"] != nil) {
-            userProperty.companyId = [userProperties objectForKey: @"companyId"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"avatar"] != nil) {
-            userProperty.avatar = [userProperties objectForKey: @"avatar"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"customData"] != nil) {
-            userProperty.customData = [userProperties objectForKey: @"customData"];
-        }
-        [Gleap identifyContact: userId andData: userProperty andUserHash: userHash];
+        NSString *safeHash = [userHash isKindOfClass:[NSString class]] ? userHash : @"";
+        [Gleap identifyContact: userId andData: GleapBuildUserProperty(userProperties) andUserHash: safeHash];
     });
 }
 
 RCT_EXPORT_METHOD(identify:(NSString *)userId withUserProperties: (NSDictionary *)userProperties)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        GleapUserProperty *userProperty = [[GleapUserProperty alloc] init];
-        if (userProperties != nil && [userProperties objectForKey: @"name"] != nil) {
-            userProperty.name = [userProperties objectForKey: @"name"];
+        if (![userId isKindOfClass:[NSString class]]) {
+            return;
         }
-        if (userProperties != nil && [userProperties objectForKey: @"email"] != nil) {
-            userProperty.email = [userProperties objectForKey: @"email"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"phone"] != nil) {
-            userProperty.phone = [userProperties objectForKey: @"phone"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"value"] != nil) {
-            userProperty.value = [userProperties objectForKey: @"value"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"sla"] != nil) {
-            userProperty.sla = [userProperties objectForKey: @"sla"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"plan"] != nil) {
-            userProperty.plan = [userProperties objectForKey: @"plan"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"companyName"] != nil) {
-            userProperty.companyName = [userProperties objectForKey: @"companyName"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"companyId"] != nil) {
-            userProperty.companyId = [userProperties objectForKey: @"companyId"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"avatar"] != nil) {
-            userProperty.avatar = [userProperties objectForKey: @"avatar"];
-        }
-        if (userProperties != nil && [userProperties objectForKey: @"customData"] != nil) {
-            userProperty.customData = [userProperties objectForKey: @"customData"];
-        }
-        [Gleap identifyContact: userId andData: userProperty];
+        [Gleap identifyContact: userId andData: GleapBuildUserProperty(userProperties)];
     });
 }
 
@@ -748,39 +810,56 @@ RCT_EXPORT_METHOD(clearTicketAttributes) {
 }
 
 RCT_EXPORT_METHOD(registerAgentTool:(NSString *)name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) {
+        return;
+    }
+    NSString *toolName = [name copy];
     dispatch_async(dispatch_get_main_queue(), ^{
-        [Gleap registerAgentTool: name handler:^(NSDictionary *params, GleapAgentToolCompletion completion) {
-            if (!self->_hasListeners) {
-                completion(@"Tool execution failed: no listener attached.");
-                return;
-            }
+        __weak Gleapsdk *weakSelf = self;
+        [Gleap registerAgentTool:toolName handler:^(NSDictionary *params, GleapAgentToolCompletion completion) {
+            GleapAgentToolCompletion completionCopy = [completion copy];
+            GleapRunOnMainQueue(^{
+                Gleapsdk *strongSelf = weakSelf;
+                if (strongSelf == nil || !strongSelf->_hasListeners) {
+                    if (completionCopy != nil) {
+                        completionCopy(@"Tool execution failed: no listener attached.");
+                    }
+                    return;
+                }
 
-            if (self->_pendingAgentToolExecutions == nil) {
-                self->_pendingAgentToolExecutions = [[NSMutableDictionary alloc] init];
-            }
+                if (strongSelf->_pendingAgentToolExecutions == nil) {
+                    strongSelf->_pendingAgentToolExecutions = [[NSMutableDictionary alloc] init];
+                }
+                if (strongSelf->_pendingAgentToolExecutions.count >= kGleapAgentToolPendingMax) {
+                    [strongSelf failPendingAgentToolExecutionsWithMessage:@"Tool execution cancelled: too many pending requests."];
+                }
 
-            NSString *executionId = [[NSUUID UUID] UUIDString];
-            [self->_pendingAgentToolExecutions setObject: completion forKey: executionId];
+                NSString *executionId = [[NSUUID UUID] UUIDString];
+                if (completionCopy != nil) {
+                    [strongSelf->_pendingAgentToolExecutions setObject:completionCopy forKey:executionId];
+                }
 
-            [self sendEventWithName:@"agentToolExecution" body:@{
-                @"executionId": executionId,
-                @"name": name,
-                @"params": params ?: @{}
-            }];
+                NSDictionary *safeParams = [params isKindOfClass:[NSDictionary class]] ? params : @{};
+                [strongSelf sendEventWithName:@"agentToolExecution" body:@{
+                    @"executionId": executionId,
+                    @"name": toolName,
+                    @"params": safeParams
+                }];
+            });
         }];
     });
 }
 
 RCT_EXPORT_METHOD(sendAgentToolResult:(NSString *)executionId result:(NSString *)result) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (executionId == nil || self->_pendingAgentToolExecutions == nil) {
+        if (![executionId isKindOfClass:[NSString class]] || self->_pendingAgentToolExecutions == nil) {
             return;
         }
 
         GleapAgentToolCompletion completion = [self->_pendingAgentToolExecutions objectForKey: executionId];
         if (completion != nil) {
             [self->_pendingAgentToolExecutions removeObjectForKey: executionId];
-            completion(result);
+            completion([result isKindOfClass:[NSString class]] ? result : @"");
         }
     });
 }
@@ -814,22 +893,41 @@ RCT_EXPORT_METHOD(setUserJwtProviderEnabled:(BOOL)enabled)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!enabled) {
-            [Gleap setUserJwtProvider: nil];
+            [Gleap setUserJwtProvider:nil];
+            [self clearPendingUserJwtRequests];
             return;
         }
         __weak Gleapsdk *weakSelf = self;
         [Gleap setUserJwtProvider:^(void (^completion)(NSString * _Nullable token)) {
-            Gleapsdk *strongSelf = weakSelf;
-            if (strongSelf == nil || !strongSelf->_hasListeners) {
-                completion(nil);
-                return;
-            }
-            if (strongSelf->_pendingUserJwtRequests == nil) {
-                strongSelf->_pendingUserJwtRequests = [[NSMutableDictionary alloc] init];
-            }
-            NSString *requestId = [[NSUUID UUID] UUIDString];
-            [strongSelf->_pendingUserJwtRequests setObject: [completion copy] forKey: requestId];
-            [strongSelf sendEventWithName:@"userJwtRequested" body:@{ @"requestId": requestId }];
+            void (^completionCopy)(NSString * _Nullable) = [completion copy];
+            GleapRunOnMainQueue(^{
+                Gleapsdk *strongSelf = weakSelf;
+                if (strongSelf == nil || !strongSelf->_hasListeners) {
+                    if (completionCopy != nil) {
+                        completionCopy(nil);
+                    }
+                    return;
+                }
+                if (strongSelf->_pendingUserJwtRequests == nil) {
+                    strongSelf->_pendingUserJwtRequests = [[NSMutableDictionary alloc] init];
+                }
+                if (strongSelf->_pendingUserJwtRequests.count >= kGleapUserJwtPendingMax) {
+                    [strongSelf clearPendingUserJwtRequests];
+                }
+                NSString *requestId = [[NSUUID UUID] UUIDString];
+                if (completionCopy != nil) {
+                    [strongSelf->_pendingUserJwtRequests setObject:completionCopy forKey:requestId];
+                    __weak Gleapsdk *timeoutWeakSelf = strongSelf;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kGleapUserJwtTimeoutSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        Gleapsdk *timeoutSelf = timeoutWeakSelf;
+                        if (timeoutSelf == nil || timeoutSelf->_pendingUserJwtRequests == nil) {
+                            return;
+                        }
+                        [timeoutSelf->_pendingUserJwtRequests removeObjectForKey:requestId];
+                    });
+                }
+                [strongSelf sendEventWithName:@"userJwtRequested" body:@{ @"requestId": requestId }];
+            });
         }];
     });
 }
@@ -837,7 +935,7 @@ RCT_EXPORT_METHOD(setUserJwtProviderEnabled:(BOOL)enabled)
 RCT_EXPORT_METHOD(userJwtProviderResult:(NSString *)requestId token:(NSString *)token)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (requestId == nil || self->_pendingUserJwtRequests == nil) {
+        if (![requestId isKindOfClass:[NSString class]] || self->_pendingUserJwtRequests == nil) {
             return;
         }
         void (^completion)(NSString * _Nullable) = [self->_pendingUserJwtRequests objectForKey: requestId];
@@ -928,6 +1026,9 @@ RCT_EXPORT_METHOD(showFeedbackButton: (BOOL)show)
 RCT_EXPORT_METHOD(trackPage:(NSString *)pageName)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (![pageName isKindOfClass:[NSString class]]) {
+            return;
+        }
         [Gleap trackEvent: @"pageView" withData: @{
             @"page": pageName
         }];
@@ -937,7 +1038,11 @@ RCT_EXPORT_METHOD(trackPage:(NSString *)pageName)
 RCT_EXPORT_METHOD(trackEvent:(NSString *)name andData:(NSDictionary *)data)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [Gleap trackEvent: name withData: data];
+        if (![name isKindOfClass:[NSString class]]) {
+            return;
+        }
+        NSDictionary *safeData = [data isKindOfClass:[NSDictionary class]] ? data : nil;
+        [Gleap trackEvent: name withData: safeData];
     });
 }
 
@@ -951,9 +1056,25 @@ RCT_EXPORT_METHOD(removeAllAttachments)
 RCT_EXPORT_METHOD(addAttachment:(NSString *)base64file withFileName:(NSString *)fileName)
 {
     dispatch_async(dispatch_get_main_queue(), ^{
-        NSArray *dataParts = [base64file componentsSeparatedByString: @";base64,"];
-        NSData *fileData = [[NSData alloc] initWithBase64EncodedString: [dataParts lastObject] options:0];
-        if (fileData != nil) {
+        if (![base64file isKindOfClass:[NSString class]] || base64file.length == 0 ||
+            ![fileName isKindOfClass:[NSString class]] || fileName.length == 0) {
+            NSLog(@"[Gleap]: Invalid attachment parameters passed.");
+            return;
+        }
+        NSString *encoded = base64file;
+        if ([encoded hasPrefix:@"data:"]) {
+            NSRange markerRange = [encoded rangeOfString:@";base64," options:NSCaseInsensitiveSearch];
+            if (markerRange.location != NSNotFound) {
+                encoded = [encoded substringFromIndex:NSMaxRange(markerRange)];
+            } else {
+                NSRange commaRange = [encoded rangeOfString:@","];
+                if (commaRange.location != NSNotFound) {
+                    encoded = [encoded substringFromIndex:NSMaxRange(commaRange)];
+                }
+            }
+        }
+        NSData *fileData = [[NSData alloc] initWithBase64EncodedString:encoded options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (fileData != nil && fileData.length > 0) {
             [Gleap addAttachmentWithData: fileData andName: fileName];
         } else {
             NSLog(@"[Gleap]: Invalid base64 string passed.");
@@ -963,9 +1084,12 @@ RCT_EXPORT_METHOD(addAttachment:(NSString *)base64file withFileName:(NSString *)
 
 - (void)dealloc
 {
-    @try{
-       [[NSNotificationCenter defaultCenter] removeObserver: self];
-    } @catch(id anException) {}
+    @try {
+        [self removeNotificationObservers];
+        [self failPendingAgentToolExecutionsWithMessage:@"Tool execution failed: React Native bridge destroyed."];
+        [self clearPendingUserJwtRequests];
+        [[NSNotificationCenter defaultCenter] removeObserver:self];
+    } @catch (id anException) {}
 }
 
 @end
