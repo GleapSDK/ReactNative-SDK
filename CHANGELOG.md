@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 19.13.0
 - Network logs: blacklist entries match regardless of case.
 - Network logs: more credential headers are always masked: `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-xsrf-token`, `x-session-token`, `x-amz-security-token`, `api-token`, `gleap-hash`, `gleap-grant`, `x-file-session`.
 - Network logs: URLs lose their `user:password@` part, and `token`, `access_token`, `id_token`, `refresh_token`, `api_key`, `apikey`, `password`, `secret`, `jwt`, `x-amz-security-token`, `x-amz-signature` and `sig` are masked in the query and fragment, also in bracketed names like `user[password]`.
@@ -12,6 +12,14 @@
 - Android and iOS: a JavaScript reload answers pending agent tool and token requests and removes the old listeners.
 - iOS: `startNetworkLogging` and `stopNetworkLogging` apply to the very next request.
 - iOS: in release builds the plugin no longer replaces the window's shake handling (the native SDK sees the shake itself), so Shake to Undo keeps working.
+- With the native SDKs 19.13.0:
+  - Password, one-time code and card number fields are black in bug report screenshots, replays and silent crash reports too, not only in the captures your team asks for. On Android, a window with `FLAG_SECURE` is completely black there, so bug reports from such a screen show no content.
+  - Console logs mask passwords, access tokens, API keys, authorization values, JWTs, tokens in URLs and private keys as `[REDACTED]`.
+  - Reports carry more device context (memory, CPU, thermal state, network, orientation, time zone). Android tablets report the device type `tablet` instead of `mobile`; audience rules on the device type see them as tablets.
+  - The screenshot in a bug form shows the app without the chat button, and screen readers find the button by name.
+  - iOS: events tracked before `clearIdentity` are no longer sent with the next user's session, and replays go on after Control Center, an alert or Face ID.
+- Updated native iOS dependency to 19.13.0
+- Updated native Android dependency to 19.13.0
 
 ## 19.12.0
 All Gleap SDKs now share one version number; this release follows 19.5.1.
