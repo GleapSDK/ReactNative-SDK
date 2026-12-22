@@ -1,5 +1,10 @@
 # Changelog
 
+## 20.0.1
+- Fixed: `setActivationMethods` with an empty array turns shake and screenshot off (iOS and Android), as its name says. Before, it used the dashboard settings.
+- Updated native iOS dependency to 20.0.1
+- Updated native Android dependency to 20.0.1
+
 ## 20.0.0
 All Gleap SDKs move to 20.0.0 together. There are no breaking changes: updating from 19.x needs no code changes.
 
