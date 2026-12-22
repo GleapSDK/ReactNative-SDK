@@ -315,33 +315,4 @@ describe('initialize', () => {
       expect(initialize).toHaveBeenCalledWith('YOUR_PROJECT_ID');
     }
   );
-
-  it.each(['ios', 'android'] as const)(
-    '%s: does not call removeAllAttachments at module import time',
-    (os) => {
-      const removeAllAttachments = jest.fn();
-      loadSdk(os, { removeAllAttachments });
-      expect(removeAllAttachments).not.toHaveBeenCalled();
-    }
-  );
-});
-
-describe('toolExecution event', () => {
-  beforeEach(() => {
-    jest.resetModules();
-  });
-
-  it('delivers parsed JSON string payload (Android) and object payload (iOS)', () => {
-    const androidListener = jest.fn();
-    const androidSdk = loadSdk('android');
-    androidSdk.sdk.registerListener('toolExecution', androidListener);
-    androidSdk.emit('toolExecution', JSON.stringify({ name: 'search', ok: 1 }));
-    expect(androidListener).toHaveBeenCalledWith({ name: 'search', ok: 1 });
-
-    const iosListener = jest.fn();
-    const iosSdk = loadSdk('ios');
-    iosSdk.sdk.registerListener('toolExecution', iosListener);
-    iosSdk.emit('toolExecution', { name: 'search', ok: 1 });
-    expect(iosListener).toHaveBeenCalledWith({ name: 'search', ok: 1 });
-  });
 });

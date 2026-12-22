@@ -537,3 +537,39 @@ describe('lists', () => {
     expect(rules.blacklist).toEqual(['gleap.io', 'gleap.ai', 'example.com']);
   });
 });
+
+// The URL cases of the logging contract all Gleap SDKs share.
+describe('logging contract: urls', () => {
+  it.each([
+    ['https://user:pass@a.com/x', 'https://***@a.com/x'],
+    [
+      'https://a.com/x?token=abc&tab=1',
+      'https://a.com/x?token=[REDACTED]&tab=1',
+    ],
+    [
+      'https://a.com/x?TOKEN=abc&tab=1',
+      'https://a.com/x?TOKEN=[REDACTED]&tab=1',
+    ],
+    [
+      'https://a.com/x?user%5Bpassword%5D=abc&user[name]=x',
+      'https://a.com/x?user%5Bpassword%5D=[REDACTED]&user[name]=x',
+    ],
+    [
+      'https://a.com/cb#access_token=abc&state=1',
+      'https://a.com/cb#access_token=[REDACTED]&state=1',
+    ],
+    [
+      'https://a.com/#/route?token=abc&x=1',
+      'https://a.com/#/route?token=[REDACTED]&x=1',
+    ],
+    ['/api/me?api_key=abc', '/api/me?api_key=[REDACTED]'],
+    [
+      'https://a.com/p@2x.png?q=x#section',
+      'https://a.com/p@2x.png?q=x#section',
+    ],
+    ['https://a.com/x?token=', 'https://a.com/x?token='],
+    ['https://a.com/x?mytoken=abc', 'https://a.com/x?mytoken=abc'],
+  ])('%s', (url, expected) => {
+    expect(redactOne(entry({ url })).url).toBe(expected);
+  });
+});
