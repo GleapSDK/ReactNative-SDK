@@ -24,7 +24,6 @@ static NSString *const RCTShowDevMenuNotification = @"RCTShowDevMenuNotification
 #endif
 
 static const NSUInteger kGleapAgentToolPendingMax = 32;
-static const NSTimeInterval kGleapAgentToolTimeoutSeconds = 60.0;
 static const NSUInteger kGleapUserJwtPendingMax = 16;
 static const NSTimeInterval kGleapUserJwtTimeoutSeconds = 15.0;
 
@@ -864,18 +863,6 @@ RCT_EXPORT_METHOD(registerAgentTool:(NSString *)name) {
                 NSString *executionId = [[NSUUID UUID] UUIDString];
                 if (completionCopy != nil) {
                     [strongSelf->_pendingAgentToolExecutions setObject:completionCopy forKey:executionId];
-                    __weak Gleapsdk *timeoutWeakSelf = strongSelf;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kGleapAgentToolTimeoutSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                        Gleapsdk *timeoutSelf = timeoutWeakSelf;
-                        if (timeoutSelf == nil || timeoutSelf->_pendingAgentToolExecutions == nil) {
-                            return;
-                        }
-                        GleapAgentToolCompletion expired = [timeoutSelf->_pendingAgentToolExecutions objectForKey:executionId];
-                        if (expired != nil) {
-                            [timeoutSelf->_pendingAgentToolExecutions removeObjectForKey:executionId];
-                            expired(@"Tool execution timed out.");
-                        }
-                    });
                 }
 
                 NSDictionary *safeParams = [params isKindOfClass:[NSDictionary class]] ? params : @{};

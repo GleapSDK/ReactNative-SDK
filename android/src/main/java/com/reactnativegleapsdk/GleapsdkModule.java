@@ -1315,20 +1315,8 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
         return;
       }
 
-      File cacheDir = getReactApplicationContext().getCacheDir();
-      if (cacheDir == null) {
-        return;
-      }
-      File canonicalCacheDir = cacheDir.getCanonicalFile();
-      File file = new File(canonicalCacheDir, fileNameConcated).getCanonicalFile();
-      String cachePrefix = canonicalCacheDir.getPath();
-      if (!cachePrefix.endsWith(File.separator)) {
-        cachePrefix += File.separator;
-      }
-      if (!file.getPath().startsWith(cachePrefix) || !canonicalCacheDir.equals(file.getParentFile())) {
-        System.err.println("Gleap: Invalid attachment file name.");
-        return;
-      }
+      // Only the name's last part: the file stays in the cache directory.
+      File file = new File(getReactApplicationContext().getCacheDir(), new File(fileNameConcated).getName());
 
       String[] splittedBase64File = base64file.split(",", 2);
       String encodedPayload = splittedBase64File.length == 2 ? splittedBase64File[1] : splittedBase64File[0];
@@ -1860,12 +1848,6 @@ public class GleapsdkModule extends ReactContextBaseJavaModule {
       } catch (Exception | LinkageError ignore) {
       }
     }
-  }
-
-  @Override
-  public void onCatalystInstanceDestroy() {
-    cleanupOnInvalidate();
-    super.onCatalystInstanceDestroy();
   }
 
   @Override
