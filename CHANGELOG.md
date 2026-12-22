@@ -11,7 +11,7 @@
 - Android: calls that need no screen (identify, updateContact, tracking, silent crash reports and others) also work while no activity is attached.
 - Android and iOS: a JavaScript reload answers pending agent tool and token requests and removes the old listeners.
 - iOS: `startNetworkLogging` and `stopNetworkLogging` apply to the very next request.
-- iOS: in release builds the shake gesture is passed on to the app, so Shake to Undo keeps working.
+- iOS: in release builds the plugin no longer replaces the window's shake handling (the native SDK sees the shake itself), so Shake to Undo keeps working.
 
 ## 19.12.0
 All Gleap SDKs now share one version number; this release follows 19.5.1.

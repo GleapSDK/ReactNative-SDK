@@ -2,26 +2,8 @@
 
 #import <React/RCTEventDispatcher.h>
 #import <React/RCTLog.h>
-#import <React/RCTUtils.h>
 
 static NSString *const RCTShowDevMenuNotification = @"RCTShowDevMenuNotification";
-
-#if !RCT_DEV
-
-@implementation UIWindow (RNShakeEvent)
-
-- (void)handleShakeEvent:(UIEventSubtype)motion withEvent:(UIEvent *)event
-{
-    if (event.subtype == UIEventSubtypeMotionShake) {
-        [[NSNotificationCenter defaultCenter] postNotificationName: RCTShowDevMenuNotification object:nil];
-    }
-    // Call through to the original UIWindow -motionEnded:withEvent: implementation (swizzled).
-    [self handleShakeEvent:motion withEvent:event];
-}
-
-@end
-
-#endif
 
 static const NSUInteger kGleapAgentToolPendingMax = 32;
 static const NSUInteger kGleapUserJwtPendingMax = 16;
@@ -191,15 +173,9 @@ RCT_EXPORT_METHOD(initialize:(NSString *)projectId)
 
 - (void)configLoaded:(NSDictionary *)config {
     GleapRunOnMainQueue(^{
-        // Swizzle UIWindow -motionEnded:withEvent: once per process: swapping twice would undo it.
-        #if !RCT_DEV
-        static dispatch_once_t gleapShakeSwizzleOnce;
-        dispatch_once(&gleapShakeSwizzleOnce, ^{
-            RCTSwapInstanceMethods([UIWindow class], @selector(motionEnded:withEvent:), @selector(handleShakeEvent:withEvent:));
-        });
-        #endif
-
-        // Register block observers once per module instance and keep their tokens for cleanup.
+        // Register block observers once per module instance and keep their tokens for cleanup. In dev builds React
+        // Native's dev menu takes over the window's shake and posts this notification; in release builds the
+        // native SDK sees the shake itself.
         if (self->_shakeObserver == nil) {
             self->_shakeObserver = [[NSNotificationCenter defaultCenter] addObserverForName:RCTShowDevMenuNotification
                                                                                      object:nil
