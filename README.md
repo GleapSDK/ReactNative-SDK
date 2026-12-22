@@ -28,7 +28,7 @@ On React Native older than 0.75, `pod install` falls back to the `Gleap` pod and
 # instead of: platform :ios, min_ios_version_supported
 platform :ios, '15.0'
 
-pod 'Gleap', :git => 'https://github.com/GleapSDK/Gleap-iOS-SDK.git', :tag => '19.13.0'
+pod 'Gleap', :git => 'https://github.com/GleapSDK/Gleap-iOS-SDK.git', :tag => '20.0.0'
 ```
 
 ## Usage
