@@ -1,10 +1,16 @@
 # Changelog
 
 ## Unreleased
-- Network log redaction: match blacklist URLs case-insensitively, expand default masked credential/token headers (including `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-xsrf-token`, `x-session-token`, `x-amz-security-token`, `api-token`, `gleap-hash`, `gleap-grant`, `x-file-session`), strip URL userinfo (`user:pass@`), redact default sensitive query and fragment parameters, support bracketed parameter names (e.g. `user[password]`), and fail closed when truncated JSON bodies contain object or array values under ignored keys.
-- Network logger: skip XHR hooks while stopped, cancel pending push timers on stop, cap `xhr.response` JSON serialization before buffering, and stop calling `removeAllAttachments()` at module import time.
-- Android: emit `toolExecution` as a JSON string matching iOS and the JS listener, decode `addAttachment` with `android.util.Base64` (compatible with minSdk 21), validate canonical attachment paths inside `cacheDir` and case-insensitive final extensions, guard all event emits and clean up pending callbacks/handlers on bridge invalidation, run non-UI methods on `UiThreadUtil.runOnUiThread` instead of dropping when no activity is attached, add null/`JSONObject.NULL` guards, and remove dead code (`isSilentBugReport`, `showDevMenu`).
-- iOS: call through to the original `UIWindow -motionEnded:withEvent:` in the release shake swizzle so host Shake-to-Undo keeps working, synchronize listener state and pending agent-tool/JWT callbacks on the main queue with timeout/cap cleanup, break the `registerAgentTool:` retain cycle, remove block notification observer tokens on `invalidate`/`dealloc`, and guard `nil`/`NSNull` values across bridge methods and `addAttachment`.
+- Network logs: blacklist entries match regardless of case.
+- Network logs: more credential headers are always masked: `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-xsrf-token`, `x-session-token`, `x-amz-security-token`, `api-token`, `gleap-hash`, `gleap-grant`, `x-file-session`.
+- Network logs: URLs lose their `user:password@` part, and `token`, `access_token`, `id_token`, `refresh_token`, `api_key`, `apikey`, `password`, `secret`, `jwt`, `x-amz-security-token`, `x-amz-signature` and `sig` are masked in the query and fragment, also in bracketed names like `user[password]`.
+- Network logs: a body cut at the size limit is left out when an ignored key in it holds an object or array.
+- Network logs (Android): with Expo's fetch, only the first 150 KB of a response body are read for the log instead of the whole body.
+- Android: `toolExecution` events reach your listener.
+- Android: `addAttachment` works on Android 7.1 and older and checks the file's last extension.
+- Android: calls that need no screen (identify, updateContact, tracking, silent crash reports and others) also work while no activity is attached.
+- Android and iOS: a JavaScript reload answers pending agent tool and token requests and removes the old listeners.
+- iOS: in release builds the shake gesture is passed on to the app, so Shake to Undo keeps working.
 
 ## 19.12.0
 All Gleap SDKs now share one version number; this release follows 19.5.1.
